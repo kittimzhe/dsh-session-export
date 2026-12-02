@@ -36,6 +36,10 @@ export interface ManifestScope {
   readonly since?: number
   /** Human-readable turn selection (e.g. "turns 40-42 of 45"), when given. */
   readonly turns?: string
+  /** The `--query` search phrase, when the run intersected FTS hits. */
+  readonly query?: string
+  /** Total events the query matched before the rendered-surface intersection. */
+  readonly queryHits?: number
   /** True when `--full` (log-only appendix) was applied. */
   readonly full: boolean
 }
@@ -87,6 +91,8 @@ export function buildManifest(input: {
       errorsOnly: input.scope.errorsOnly,
       ...(input.scope.since !== undefined ? { since: input.scope.since } : {}),
       ...(input.scope.turns !== undefined ? { turns: input.scope.turns } : {}),
+      ...(input.scope.query !== undefined ? { query: input.scope.query } : {}),
+      ...(input.scope.queryHits !== undefined ? { queryHits: input.scope.queryHits } : {}),
       full: input.scope.full,
     },
     mask: { mode: input.mask.mode },

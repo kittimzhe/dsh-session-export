@@ -16,9 +16,9 @@ import { resolve, sep } from 'node:path'
 import type { TranscriptConfig } from './command.ts'
 
 /** Formats the transcript pipeline can render. */
-export type ExportFormat = 'markdown' | 'json' | 'html'
+export type ExportFormat = 'markdown' | 'json' | 'html' | 'jsonl'
 
-const ALL_FORMATS: readonly ExportFormat[] = ['markdown', 'json', 'html']
+const ALL_FORMATS: readonly ExportFormat[] = ['markdown', 'json', 'html', 'jsonl']
 
 /** Team-pinned output constraints. All fields optional; unset = not pinned. */
 export interface Contract {

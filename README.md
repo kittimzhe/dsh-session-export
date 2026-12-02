@@ -4,7 +4,7 @@ English | [中文](https://github.com/kittimzhe/dsh-session-export/blob/main/REA
 
 [![CI](https://github.com/kittimzhe/dsh-session-export/actions/workflows/test.yml/badge.svg)](https://github.com/kittimzhe/dsh-session-export/actions/workflows/test.yml) [![npm version](https://img.shields.io/npm/v/dsh-session-export)](https://www.npmjs.com/package/dsh-session-export) [![npm downloads](https://img.shields.io/npm/dm/dsh-session-export)](https://www.npmjs.com/package/dsh-session-export) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://github.com/kittimzhe/dsh-session-export/blob/main/LICENSE)
 
-Deterministic session evidence reports for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness): `/transcript` writes a **styled single-file HTML report** or Markdown/JSON transcript, `/stats` prints a terminal stats card, and `/archive` writes raw session logs as per-session ZIPs — all to a **host path**, on any persistence backend (JSONL or SQLite).
+Deterministic session evidence reports for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness): `/transcript` writes a **styled single-file HTML report** or Markdown/JSON/JSONL transcript, `/stats` prints a terminal stats card, and `/archive` writes raw session logs as per-session ZIPs — all to a **host path**, on any persistence backend (JSONL or SQLite).
 
 **Reads the session log itself through `ctx.sessionQuery` — no recorder, no resident memory, no drift.** Sessions that existed before the plugin was installed export just as well as live ones.
 
@@ -53,9 +53,11 @@ All three read through the same trusted `ctx.sessionQuery` seam.
 |---|---|
 | `/transcript` | Export the current session → `<session cwd>/dsh-transcripts/transcript-<id8>-<timestamp>.md` |
 | `/transcript --html` | **Single-file HTML report**: KPI cards, turn timeline, tool ranking, error highlighting, dark/light theme, print-to-PDF |
-| `/transcript --json` / `--md` / `--html` | Pick any combination of formats |
+| `/transcript --json` / `--md` / `--html` / `--jsonl` | Pick any combination of formats |
 | `/transcript <path>` / `--out <path>` | Write to the given path (spaces allowed after `--out`) |
 | `/transcript --id <sessionId>` | Export another session |
+| `/transcript --query <phrase>` | **Retrieval-filtered export**: keep only the entries the session-query full-text search matches, intersected with the other filters (needs a search-capable backend, e.g. the shipped SQLite one) |
+| `/transcript --jsonl` | **JSONL evidence slice**: one JSON object per entry (`seq`/`time`/`kind`/`role`/`text` plus optional `tool`/`error`/`turn`) — same pipeline as the other formats, masking included |
 | `/transcript --last 30m` | **Partial export**: entries from the last 30 minutes (`7d`/`12h`/`30m`/`90s`) |
 | `/transcript --last-turns 3` | **Turn-based export**: the last 3 conversation turns (a turn = user message → next user message; an incomplete trailing turn counts) |
 | `/transcript --turn 42` / `--turns 40:42` | Export one turn or an inclusive turn range, 1-based; ranges past the end clamp, empty selections error with the actual turn count |
@@ -67,6 +69,7 @@ All three read through the same trusted `ctx.sessionQuery` seam.
 | `/transcript --full` | Append log-only events + Mermaid turn timeline |
 | `/stats` | **Terminal stats card**: messages, turns, duration, tool calls (with failures), tokens, cost, per-tool ranking, sparkline — no files written |
 | `/bundle` | **Review ZIP**: transcript report(s) + raw JSONL archive + sha256 evidence manifest — one command for audit/review workflows |
+| `/bundle --jsonl` / `--format jsonl` | Pack a JSONL evidence slice (`transcript.jsonl`) into the review ZIP |
 | `/bundle --mask --manifest` | Redacted transcript + evidence manifest |
 | `/bundle --no-archive` | Transcript-only review pack |
 | `/archive` | Archive the current session (incl. subagent descendants) → per-session ZIP |
@@ -74,6 +77,26 @@ All three read through the same trusted `ctx.sessionQuery` seam.
 | `/diff <id1> <id2>` | **Session diff**: compare two sessions — common prefix, unique tails, stats delta (terminal or `--html` report) |
 
 Like every `ctx.commands` command, all five run on the human-command plane: results never enter model history and cost zero tokens.
+
+## Query-filtered export (`--query`, v1.12)
+
+`/transcript --query <phrase>` searches first and renders second: the session-query backend's full-text search finds the events matching the phrase inside one session, and the export keeps only the rendered entries whose seq is in that hit set — **intersected** with `--last-turns` / `--turn` / `--turns` / `--last` / `--errors-only` like every other filter. The phrase takes the rest of the command line, so multi-word queries need no quoting (put `--query` last, like `--out`). The report's filter note and the manifest scope record the phrase, the raw hit count, and how many matched events fell outside the rendered surface (log-only events can match the search but never render).
+
+**Upstream locates, this plugin turns the hit into evidence**: `dsh-session-recall` finds the session, then `/transcript --id <hit sessionId> --query <phrase>` produces the evidence slice for exactly that conversation — the intended one-liner for cross-session review.
+
+- **Capability probe**: only backends that implement `searchEvents` (e.g. the shipped `dsh-session-query-sqlite`) support `--query`. Without one the command fails fast with a clear degradation message instead of silently exporting everything.
+- **Zero hits** produce a hint ("try another phrase, or drop `--query`"), never an empty report; the same applies when every hit falls outside the selected turns.
+- The model-facing `transcript_export` tool is unchanged in this release — `--query` is a command-plane capability for now.
+
+## JSONL evidence slices (`--jsonl`, v1.12)
+
+`/transcript --jsonl` adds a fourth export format: one self-contained JSON object per rendered entry, UTF-8, one physical line each, trailing newline:
+
+```jsonl
+{"seq":2,"time":1700000000002,"kind":"assistant","role":"assistant","text":"on it, reading the css\nbash {\"cmd\":\"grep -rn resume .\"}","tool":"bash","turn":1}
+```
+
+Every line carries `seq`, `time`, `kind` (`user` / `assistant` / `tool-result`), `role`, and the flattened `text` (prose verbatim, tool calls as `name + arguments`, tool results as their inner text, truncated at the same limits as Markdown/HTML), plus optional `tool` (tool names involved), `error` (structured error or error-flagged result), and the 1-based `turn` number (absent on preamble entries). Slices run through the exact same pipeline as the other formats — buildEntries → mask pre-pass → filters (including `--query`) — so the redaction promise holds line by line, never emitting unmasked raw events. No header line and no generation timestamp is embedded, so the same input always renders byte-identical output (with or without `--reproducible`); scope and mask provenance live in the manifest sidecar and the other formats. `--out` extension derivation and multi-format combinations follow the existing rules, and `/bundle --format jsonl` packs `transcript.jsonl` into the review ZIP.
 
 ## Positioning
 
@@ -109,13 +132,13 @@ This plugin belongs to the same ecosystem and packaging system as DeepSeek's pub
 | Stats | — | In-panel counters | Framework-specific | **`/stats` card + cost estimate + tool ranking** |
 | Lineage / diffs / timeline | — | — | — | **Mermaid lineage, editor diffs, turn timeline** |
 | Batch | — | — | — | **`/archive --all --since`** |
-| Operational artifacts | Browser ZIP | Usually one-off exports | Memory state / indexes | **HTML/MD/JSON + `/stats` + `/archive` ZIPs** |
+| Operational artifacts | Browser ZIP | Usually one-off exports | Memory state / indexes | **HTML/MD/JSON/JSONL + `/stats` + `/archive` ZIPs** |
 
 Official ecosystem note (2026-09): the official `@deepseek-ai/dsh-session-log-export` (browser download of raw JSONL/zstd ZIP, JSONL backend only) and `@deepseek-ai/dsh-session-stats` (base stats projection) are the raw-utility layer; this plugin is the evidence layer built on top — deterministic replay reports, SHA-256 manifests, redaction, policy packs, output contracts, `/diff` and `/bundle`.
 
 ## Model-facing tool (v1.3)
 
-Set `exposeTool: true` to register `transcript_export` — the same export kernel as a typed tool the model can call. The intended bridge: a `dsh-session-recall` hit returns a `sessionId`; the model hands it to `transcript_export` and the user gets a full evidence report on disk. One format per call (`html` default, `md` / `json`), optional `mask` / `manifest` / `last`; files always land in the standard `dsh-transcripts` directory (or `defaultDir`), with timestamped names that never overwrite. The tool is opt-in because it puts a host-file write in the model's hands.
+Set `exposeTool: true` to register `transcript_export` — the same export kernel as a typed tool the model can call. The intended bridge: a `dsh-session-recall` hit returns a `sessionId`; the model hands it to `transcript_export` and the user gets a full evidence report on disk. One format per call (`html` default, `md` / `json`), optional `mask` / `manifest` / `last`; files always land in the standard `dsh-transcripts` directory (or `defaultDir`), with timestamped names that never overwrite. The tool is opt-in because it puts a host-file write in the model's hands. The 1.12 `--query` and `--jsonl` surfaces are command-plane capabilities for now; the tool's parameters are unchanged.
 
 ## The HTML report
 
@@ -215,6 +238,8 @@ Shipped roadmap items live in the [CHANGELOG](CHANGELOG.md). Open work is tracke
 ## Known limitations
 
 - Exports run through the trusted `ctx.sessionQuery` seam; a composition without it cannot mount this plugin.
+- `--query` needs a session-query backend with full-text search (the shipped SQLite one); without it the command degrades to a clear error instead of silently ignoring the flag.
+- JSONL slices embed no header or generation metadata — scope and mask provenance live in the manifest sidecar and the other formats.
 - Token totals sum per-assistant-message `usage` records; steps whose adapter reported no usage contribute zero.
 - Cost is an estimate from configured list prices; cache reads are priced separately only with `pricing.cacheReadPerMillion`. Cache-write pricing is not modeled.
 - Masking is pattern-based and best-effort: it redacts common credential shapes, not all possible secrets.

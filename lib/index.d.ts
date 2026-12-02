@@ -2,10 +2,11 @@ import { ToolDefinition } from "@deepseek-ai/dsh-tools";
 import { SessionEvent, SessionHeader, SessionId } from "@deepseek-ai/dsh-session";
 import { Context } from "@deepseek-ai/cordis";
 import { CommandInvocation, CommandResult } from "@deepseek-ai/dsh-commands";
+import { SessionEventSearchPage, SessionEventSearchRequest, SessionSearchExecContext } from "@deepseek-ai/dsh-session-query";
 import { Message, TokenUsage } from "@deepseek-ai/dsh-llm";
 //#region src/contract.d.ts
 /** Formats the transcript pipeline can render. */
-type ExportFormat = 'markdown' | 'json' | 'html';
+type ExportFormat = 'markdown' | 'json' | 'html' | 'jsonl';
 /** Team-pinned output constraints. All fields optional; unset = not pinned. */
 interface Contract {
   /** Masking must end up enabled; `--no-mask` style overrides are rejected. */
@@ -203,6 +204,10 @@ interface ManifestScope {
   readonly since?: number;
   /** Human-readable turn selection (e.g. "turns 40-42 of 45"), when given. */
   readonly turns?: string;
+  /** The `--query` search phrase, when the run intersected FTS hits. */
+  readonly query?: string;
+  /** Total events the query matched before the rendered-surface intersection. */
+  readonly queryHits?: number;
   /** True when `--full` (log-only appendix) was applied. */
   readonly full: boolean;
 }
@@ -248,7 +253,7 @@ declare function verifyManifest(manifest: ExportManifest, artifacts: ReadonlyMap
 };
 //#endregion
 //#region src/command.d.ts
-declare const USAGE = "Usage: /transcript [path] [--id <sessionId>] [--out <path>] [--json] [--md] [--html] [--full] [--last <duration>] [--last-turns <n>] [--turn <n>] [--turns <a>:<b>] [--errors-only] [--mask] [--mask-hash] [--manifest] [--reproducible]";
+declare const USAGE = "Usage: /transcript [path] [--id <sessionId>] [--out <path>] [--json] [--jsonl] [--md] [--html] [--full] [--last <duration>] [--last-turns <n>] [--turn <n>] [--turns <a>:<b>] [--errors-only] [--query <phrase>] [--mask] [--mask-hash] [--manifest] [--reproducible]";
 /** Turn selection: the last N turns, or a 1-based inclusive turn range. */
 type TurnSelection = {
   readonly kind: 'last';
@@ -265,6 +270,10 @@ interface TranscriptArgs {
   readonly md: boolean;
   readonly html: boolean;
   readonly full: boolean;
+  /** `--jsonl`: emit a JSONL evidence slice (one entry per line) alongside the other formats. */
+  readonly jsonl?: boolean;
+  /** `--query <phrase>`: intersect the entry set with upstream FTS hits for this phrase (phrase takes the rest of the line). */
+  readonly query?: string;
   /** Epoch-millisecond lower bound from `--last`. */
   readonly since?: number;
   /** 1-based turn selection from `--last-turns` / `--turn` / `--turns`. */
@@ -292,6 +301,23 @@ interface SessionTraceLike {
     header: SessionHeader;
   }>;
   descendants: unknown[];
+}
+/**
+ * The ctx.sessionQuery slice `/transcript` consumes, declared structurally
+ * (like dsh-session-recall's RecallQueryEngine) so minimal test engines
+ * typecheck. `searchEvents` is deliberately OPTIONAL: full-text search
+ * exists only when a search-capable backend (e.g. dsh-session-query-sqlite)
+ * is composed behind ctx.sessionQuery, so --query probes it at runtime with
+ * `typeof engine.searchEvents === 'function'` before use.
+ */
+interface TranscriptQueryEngine {
+  readSession(sessionId: SessionId): Promise<{
+    session: SessionHeader;
+    events: SessionEvent[];
+  }>;
+  traceSession(sessionId: SessionId): Promise<SessionTraceLike>;
+  /** Within-session full-text search; present only on FTS-capable backends. */
+  searchEvents?(request: SessionEventSearchRequest, exec?: SessionSearchExecContext): Promise<SessionEventSearchPage>;
 }
 interface TranscriptConfig {
   /** Directory used when no explicit path is given. */
@@ -374,6 +400,8 @@ interface BundleArgs {
   md: boolean;
   html: boolean;
   json: boolean;
+  /** `--format jsonl`: pack a JSONL evidence slice as the transcript part. */
+  jsonl?: boolean;
   errorsOnly: boolean;
   since?: number;
   mask: boolean;
@@ -468,6 +496,40 @@ declare function renderMarkdown(input: RenderInput, options?: Partial<MarkdownRe
 //#region src/render/json.d.ts
 /** Render the complete JSON transcript document. */
 declare function renderJson(input: RenderInput): string;
+//#endregion
+//#region src/render/jsonl.d.ts
+interface JsonlRenderOptions {
+  /** Character cap for tool-call arguments inside `text` (same default as Markdown/HTML). */
+  readonly argCharLimit: number;
+  /** Character cap per tool-result block inside `text` (same default as Markdown/HTML). */
+  readonly resultCharLimit: number;
+}
+declare const defaultJsonlOptions: JsonlRenderOptions;
+/** One JSONL line: one rendered transcript entry as a self-contained object. */
+interface JsonlLine {
+  /** Raw-log sequence number of the source event (stable citation anchor). */
+  readonly seq: number;
+  /** Event time in epoch milliseconds. */
+  readonly time: number;
+  /** Presentation classification: 'user' | 'assistant' | 'tool-result'. */
+  readonly kind: string;
+  /** Message role as recorded ('user' for tool-result messages, mirroring buildEntries). */
+  readonly role?: string;
+  /** Flattened text of the entry: prose blocks verbatim (trimmed), tool calls as `name + arguments`, tool results as their inner text. */
+  readonly text: string;
+  /** Tool names involved: comma-joined tool-call block names, or the failed tool's name on tool-result entries. */
+  readonly tool?: string;
+  /** True when the entry carries a structured tool error or an error-flagged result block. */
+  readonly error?: boolean;
+  /** 1-based turn number (a turn starts at each user message); absent for preamble entries before the first user message. */
+  readonly turn?: number;
+}
+/**
+ * Render the JSONL evidence slice: one JSON object per line, UTF-8, trailing
+ * newline on the last line. No header/footer line is emitted — scope and
+ * mask provenance live in the manifest sidecar and the other formats.
+ */
+declare function renderJsonl(input: RenderInput, options?: Partial<JsonlRenderOptions>): string;
 //#endregion
 //#region src/render/html.d.ts
 /** Report label language; English is the default. */
@@ -583,6 +645,13 @@ interface ExportEngine {
     events: SessionEvent[];
   }>;
   traceSession(sessionId: SessionId): Promise<SessionTraceLike>;
+  /**
+   * Within-session full-text search, optional on this seam: only FTS-capable
+   * backends (e.g. dsh-session-query-sqlite) implement it. The command
+   * surface probes this at runtime for `--query`; this tool does not use it
+   * yet, so a minimal engine without it stays valid here.
+   */
+  searchEvents?(request: SessionEventSearchRequest, exec?: SessionSearchExecContext): Promise<SessionEventSearchPage>;
 }
 declare const EXPORT_TOOL_DESCRIPTION: string;
 /** The tool's canonical result, validated against the output schema. */
@@ -643,4 +712,4 @@ type SessionExportConfig = TranscriptConfig & ArchiveConfig & {
 /** Plugin entry: mount the /transcript and /archive commands. */
 declare function apply(ctx: Context, config?: SessionExportConfig): void;
 //#endregion
-export { ARCHIVE_USAGE, type ArchiveArgs, type ArchiveConfig, BUNDLE_USAGE, type BundleArgs, type BundleConfig, type Contract, type CostEstimate, DIFF_USAGE, type DiffArgs, type DiffResult, type DiffTotals, EXPORT_TOOL_DESCRIPTION, type ExportEngine, type ExportFormat, type ExportManifest, type ExportToolResult, type HtmlRenderOptions, type LineageInfo, type LineageNode, type LogOnlyLine, type ManifestArtifact, type ManifestScope, type MarkdownRenderOptions, type MaskMode, type MaskOptions, PRESETS, type PresetName, type PricingConfig, type PrunedFile, type RenderInput, type ReportLang, type RetentionOptions, type RetentionResult, STATS_USAGE, SessionExportConfig, type SessionStats, type StatsCardOptions, type ToolStat, type TranscriptConfig, type TranscriptEntry, type TranscriptTotals, USAGE, type ZipEntry, apply, applyContract, applyRetention, buildArchiveFromLog, buildEntries, buildLogOnly, buildManifest, buildTotals, buildZip, checkFormats, checkPinnedDir, computeStats, createExportTool, defaultHtmlOptions, defaultMarkdownOptions, describeArtifact, describeContract, describeRetention, diffSessions, entryFingerprint, executeBundle, executeDiff, formatDuration, formatStatsCard, id8, inject, maskEntries, maskText, name, parseArchiveArgs, parseBundleArgs, parseDiffArgs, parseExportFormat, parseStatsArgs, parseToolArguments, parseTranscriptArgs, renderEditorDiff, renderHtml, renderJson, renderLineageMermaid, renderManifest, renderMarkdown, renderTerminalDiff, renderTimelineMermaid, renderToolDiff, resolvePreset, sha256Text, sparkline, validateRetention, verifyManifest };
+export { ARCHIVE_USAGE, type ArchiveArgs, type ArchiveConfig, BUNDLE_USAGE, type BundleArgs, type BundleConfig, type Contract, type CostEstimate, DIFF_USAGE, type DiffArgs, type DiffResult, type DiffTotals, EXPORT_TOOL_DESCRIPTION, type ExportEngine, type ExportFormat, type ExportManifest, type ExportToolResult, type HtmlRenderOptions, type JsonlLine, type JsonlRenderOptions, type LineageInfo, type LineageNode, type LogOnlyLine, type ManifestArtifact, type ManifestScope, type MarkdownRenderOptions, type MaskMode, type MaskOptions, PRESETS, type PresetName, type PricingConfig, type PrunedFile, type RenderInput, type ReportLang, type RetentionOptions, type RetentionResult, STATS_USAGE, SessionExportConfig, type SessionStats, type StatsCardOptions, type ToolStat, type TranscriptConfig, type TranscriptEntry, type TranscriptQueryEngine, type TranscriptTotals, USAGE, type ZipEntry, apply, applyContract, applyRetention, buildArchiveFromLog, buildEntries, buildLogOnly, buildManifest, buildTotals, buildZip, checkFormats, checkPinnedDir, computeStats, createExportTool, defaultHtmlOptions, defaultJsonlOptions, defaultMarkdownOptions, describeArtifact, describeContract, describeRetention, diffSessions, entryFingerprint, executeBundle, executeDiff, formatDuration, formatStatsCard, id8, inject, maskEntries, maskText, name, parseArchiveArgs, parseBundleArgs, parseDiffArgs, parseExportFormat, parseStatsArgs, parseToolArguments, parseTranscriptArgs, renderEditorDiff, renderHtml, renderJson, renderJsonl, renderLineageMermaid, renderManifest, renderMarkdown, renderTerminalDiff, renderTimelineMermaid, renderToolDiff, resolvePreset, sha256Text, sparkline, validateRetention, verifyManifest };

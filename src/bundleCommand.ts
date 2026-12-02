@@ -27,6 +27,7 @@ import { buildArchiveFromLog } from './archive.ts'
 import { buildZip } from './util/zip.ts'
 import { renderMarkdown } from './render/markdown.ts'
 import { renderJson } from './render/json.ts'
+import { renderJsonl } from './render/jsonl.ts'
 import { renderHtml } from './render/html.ts'
 import { computeStats } from './stats.ts'
 import { maskEntries } from './mask.ts'
@@ -46,6 +47,8 @@ export interface BundleArgs {
   md: boolean
   html: boolean
   json: boolean
+  /** `--format jsonl`: pack a JSONL evidence slice as the transcript part. */
+  jsonl?: boolean
   errorsOnly: boolean
   since?: number
   mask: boolean
@@ -62,7 +65,8 @@ export const BUNDLE_USAGE = [
   '',
   'Options:',
   '  --id <id>           Session id (default: current session).',
-  '  --format <f>        Transcript format: md, html, json (default: html; repeatable).',
+  '  --format <f>        Transcript format: md, html, json, jsonl (default: html; repeatable).',
+  '  --jsonl             Shorthand for --format jsonl.',
   '  --errors-only       Keep only failed-tool rows with two-entry context.',
   '  --last <dur>        Keep entries within this duration (e.g. 30m, 12h, 7d).',
   '  --mask              Redact likely secrets from the transcript.',
@@ -90,12 +94,13 @@ export function parseBundleArgs(rest: string): BundleArgs | string {
     }
     if (token === '--format') {
       const value = tokens[i + 1]
-      if (value === undefined || value.startsWith('--')) return `--format requires a format (md, html, or json).\n${BUNDLE_USAGE}`
+      if (value === undefined || value.startsWith('--')) return `--format requires a format (md, html, json, or jsonl).\n${BUNDLE_USAGE}`
       switch (value) {
         case 'md': args.md = true; break
         case 'html': args.html = true; break
         case 'json': args.json = true; break
-        default: return `Unknown format "${value}". Use md, html, or json.\n${BUNDLE_USAGE}`
+        case 'jsonl': args.jsonl = true; break
+        default: return `Unknown format "${value}". Use md, html, json, or jsonl.\n${BUNDLE_USAGE}`
       }
       i += 2
       continue
@@ -110,6 +115,7 @@ export function parseBundleArgs(rest: string): BundleArgs | string {
       continue
     }
     if (token === '--errors-only') { args.errorsOnly = true; i += 1; continue }
+    if (token === '--jsonl') { args.jsonl = true; i += 1; continue }
     if (token === '--mask') { args.mask = true; i += 1; continue }
     if (token === '--manifest') { args.manifest = true; i += 1; continue }
     if (token === '--no-transcript') { args.noTranscript = true; i += 1; continue }
@@ -125,7 +131,7 @@ export function parseBundleArgs(rest: string): BundleArgs | string {
   }
 
   // Default: html transcript + archive
-  if (!args.md && !args.html && !args.json) args.html = true
+  if (!args.md && !args.html && !args.json && args.jsonl !== true) args.html = true
   return args
 }
 
@@ -150,7 +156,8 @@ export async function executeBundle(
   if (!args.noTranscript) {
     if (args.json) requestedFormats.push('json')
     if (args.html) requestedFormats.push('html')
-    if (!args.json && !args.html) requestedFormats.push('markdown')
+    if (args.jsonl) requestedFormats.push('jsonl')
+    if (!args.json && !args.html && !args.jsonl) requestedFormats.push('markdown')
   }
   const formatProblem = checkFormats(contract, requestedFormats)
   if (formatProblem !== undefined) {
@@ -223,6 +230,7 @@ export async function executeBundle(
     if (args.md) { bundleEntries.push({ name: 'transcript.md', data: new TextEncoder().encode(renderMarkdown(input, config)) }); formatNames.push('md') }
     if (args.html) { bundleEntries.push({ name: 'transcript.html', data: new TextEncoder().encode(renderHtml(input, config)) }); formatNames.push('html') }
     if (args.json) { bundleEntries.push({ name: 'transcript.json', data: new TextEncoder().encode(renderJson(input)) }); formatNames.push('json') }
+    if (args.jsonl) { bundleEntries.push({ name: 'transcript.jsonl', data: new TextEncoder().encode(renderJsonl(input, config)) }); formatNames.push('jsonl') }
   }
 
   if (!args.noArchive) {

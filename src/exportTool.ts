@@ -15,6 +15,11 @@
  */
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
+import type {
+  SessionEventSearchPage,
+  SessionEventSearchRequest,
+  SessionSearchExecContext,
+} from '@deepseek-ai/dsh-session-query'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import type { SessionEvent, SessionHeader } from '@deepseek-ai/dsh-session'
 import {
@@ -41,6 +46,13 @@ import { renderManifest } from './manifest.ts'
 export interface ExportEngine {
   readSession(sessionId: SessionId): Promise<{ session: SessionHeader; events: SessionEvent[] }>
   traceSession(sessionId: SessionId): Promise<SessionTraceLike>
+  /**
+   * Within-session full-text search, optional on this seam: only FTS-capable
+   * backends (e.g. dsh-session-query-sqlite) implement it. The command
+   * surface probes this at runtime for `--query`; this tool does not use it
+   * yet, so a minimal engine without it stays valid here.
+   */
+  searchEvents?(request: SessionEventSearchRequest, exec?: SessionSearchExecContext): Promise<SessionEventSearchPage>
 }
 
 export const EXPORT_TOOL_DESCRIPTION = [

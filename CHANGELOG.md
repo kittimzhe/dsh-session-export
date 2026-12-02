@@ -1,3 +1,13 @@
+## 1.12.0 — 2026-12-02
+
+Retrieval-filtered exports (`--query`) and machine-readable JSONL evidence slices (`--jsonl`).
+
+- `/transcript --query <phrase>` searches first and renders second: the session-query backend's within-session full-text search (`searchEvents`, cursor-paginated) finds the events matching the phrase, and the export keeps only the rendered entries whose seq is in that hit set — intersected with `--last-turns` / `--turn` / `--turns` / `--last` / `--errors-only`. The report's filter note records the phrase, the raw hit count, and how many matched events fell outside the rendered surface; the manifest scope gains `query` / `queryHits`. Zero hits (or every hit outside the selected view) yield a hint, never an empty report. `--id <sessionId> --query <phrase>` composes for the recall → evidence-slice flow: recall locates the session, this plugin turns the hit into evidence.
+- `--query` probes the engine with `typeof engine.searchEvents === 'function'` (the same structural seam dsh-session-recall declares as `RecallQueryEngine`) and fails fast with a clear degradation message when the mounted backend has no FTS capability. The `transcript_export` model tool is unchanged — `--query` is a command-plane capability for now.
+- `/transcript --jsonl` writes a fourth export format: one self-contained JSON object per rendered entry (`seq` / `time` / `kind` / `role` / `text` plus optional `tool` / `error` / `turn`), UTF-8, one physical line per entry, trailing newline. Slices run through the same buildEntries → mask pre-pass → filter pipeline as every other format, so redaction holds byte-for-byte; tool arguments/results are truncated at the same limits as Markdown/HTML. No generation timestamp is embedded, so the same input renders byte-identical output with or without `--reproducible`; `--out` extension derivation and multi-format combinations follow the existing rules.
+- `/bundle --format jsonl` (shorthand: `/bundle --jsonl`) packs a `transcript.jsonl` evidence slice into the review ZIP; `jsonl` joins the `ExportFormat` union, so contract `allowedFormats` pins reject or allow it like every other format.
+- 36 new tests; suite 303/303 green.
+
 ## 1.11.2 — 2026-11-25
 
 Contract now covers /bundle and the model tool; retention sweeps HTML reports and archive ZIPs; the generator version is pinned to the package.

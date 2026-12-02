@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/kittimzhe/dsh-session-export/actions/workflows/test.yml/badge.svg)](https://github.com/kittimzhe/dsh-session-export/actions/workflows/test.yml) [![npm version](https://img.shields.io/npm/v/dsh-session-export)](https://www.npmjs.com/package/dsh-session-export) [![npm downloads](https://img.shields.io/npm/dm/dsh-session-export)](https://www.npmjs.com/package/dsh-session-export) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://github.com/kittimzhe/dsh-session-export/blob/main/LICENSE)
 
-为 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 提供**确定性的会话证据报告**：`/transcript` 把会话写成**单文件 HTML 报告**或 Markdown/JSON 转录，`/stats` 在终端打印统计卡，`/archive` 把原始会话日志写成逐会话 ZIP——全部落到本机路径，且支持任意持久化后端（JSONL 或 SQLite）。
+为 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 提供**确定性的会话证据报告**：`/transcript` 把会话写成**单文件 HTML 报告**或 Markdown/JSON/JSONL 转录，`/stats` 在终端打印统计卡，`/archive` 把原始会话日志写成逐会话 ZIP——全部落到本机路径，且支持任意持久化后端（JSONL 或 SQLite）。
 
 **通过 `ctx.sessionQuery` 直读会话日志本身——无旁路采集、无驻留内存、无数据漂移。** 装插件之前的历史会话照样能导。
 
@@ -53,9 +53,11 @@ Exported 23 messages (41 tool calls, 128450 tokens) → /path/to/cwd/dsh-transcr
 |---|---|
 | `/transcript` | 导出当前会话 → `<会话 cwd>/dsh-transcripts/transcript-<id8>-<时间戳>.md` |
 | `/transcript --html` | **单文件 HTML 报告**：KPI 卡片、轮次时间轴、工具排行、错误高亮、暗/亮主题、打印转 PDF |
-| `/transcript --json` / `--md` / `--html` | 任意组合输出格式 |
+| `/transcript --json` / `--md` / `--html` / `--jsonl` | 任意组合输出格式 |
 | `/transcript <path>` / `--out <path>` | 写入指定路径（`--out` 后允许空格） |
 | `/transcript --id <sessionId>` | 导出另一个会话 |
+| `/transcript --query <phrase>` | **检索式导出**：只保留被 session-query 全文检索命中的条目，与其它筛选取交集（需要具备检索能力的后端，如官方 SQLite 后端） |
+| `/transcript --jsonl` | **JSONL 证据切片**：一行一个 JSON 对象（`seq`/`time`/`kind`/`role`/`text`，可选 `tool`/`error`/`turn`）——与其余格式同一管线，脱敏同样生效 |
 | `/transcript --last 30m` | **部分导出**：最近 30 分钟的条目（`7d`/`12h`/`30m`/`90s`） |
 | `/transcript --last-turns 3` | **按轮次导出**：最近 3 轮对话（一轮 = 用户消息 → 下一条用户消息；末尾不完整的轮次也计入） |
 | `/transcript --turn 42` / `--turns 40:42` | 导出单轮或闭区间轮次（1 起）；越界上界自动收敛，选不到任何轮时报错并给出实际轮数 |
@@ -67,6 +69,7 @@ Exported 23 messages (41 tool calls, 128450 tokens) → /path/to/cwd/dsh-transcr
 | `/transcript --full` | 附上 log-only 事件附录 + Mermaid 轮次时间轴 |
 | `/stats` | **终端统计卡**：消息、轮次、时长、工具调用（含失败）、token、成本、工具排行、sparkline——不写文件 |
 | `/bundle` | **一键审查 ZIP**：转录报告 + 原始 JSONL 归档 + sha256 证据清单，为审计/审查流程设计 |
+| `/bundle --jsonl` / `--format jsonl` | 把 JSONL 证据切片（`transcript.jsonl`）打进审查 ZIP |
 | `/bundle --mask --manifest` | 脱敏转录 + 证据清单 |
 | `/bundle --no-archive` | 仅转录报告（不含原始归档） |
 | `/archive` | 归档当前会话（含子代理后代）→ 逐会话 ZIP |
@@ -74,6 +77,26 @@ Exported 23 messages (41 tool calls, 128450 tokens) → /path/to/cwd/dsh-transcr
 | `/diff <id1> <id2>` | **会话对比**：比较两场会话——公共前缀、独有尾部、stats 差量（终端或 `--html` 报告） |
 
 与所有 `ctx.commands` 命令一样，这五条命令都运行在人类命令平面：结果不进模型历史，零 token 消耗。
+
+## 检索式导出（`--query`，v1.12）
+
+`/transcript --query <phrase>` 先检索后渲染：由 session-query 后端的全文检索在**这一个会话内**找出命中查询词的事件集合，导出时只保留 seq 落在命中集合里的可渲染条目，并与 `--last-turns` / `--turn` / `--turns` / `--last` / `--errors-only` 等既有筛选**取交集**。查询词取当前行余下的全部内容，多词短语无需引号（因此 `--query` 要像 `--out` 一样放在最后）。报告的 filter note 与 manifest scope 会如实记录查询词、原始命中数，以及有多少命中事件落在渲染表面之外（log-only 事件可能被检索命中，但永远不会被渲染）。
+
+**上游定位、本插件成证据**：`dsh-session-recall` 负责跨会话检索定位，本插件把命中的会话变成磁盘上的证据——`/transcript --id <命中的 sessionId> --query <短语>` 就是跨会话复盘的一行式组合。
+
+- **能力探测**：只有实现了 `searchEvents` 的后端（如官方 `dsh-session-query-sqlite`）支持 `--query`；后端不具备该能力时命令立刻报出明确的降级错误，而不是静默忽略筛选。
+- **零命中**会给出提示（"换一个短语，或去掉 `--query` 导出全文"），绝不产出空报告；命中全部落在所选轮次之外时同理。
+- 模型侧的 `transcript_export` 工具本版本未动——`--query` 目前是命令面能力。
+
+## JSONL 证据切片（`--jsonl`，v1.12）
+
+`/transcript --jsonl` 新增第四种导出格式：每个可渲染条目一行自包含 JSON 对象，UTF-8，末行换行：
+
+```jsonl
+{"seq":2,"time":1700000000002,"kind":"assistant","role":"assistant","text":"on it, reading the css\nbash {\"cmd\":\"grep -rn resume .\"}","tool":"bash","turn":1}
+```
+
+每行携带 `seq`、`time`、`kind`（`user` / `assistant` / `tool-result`）、`role`，以及压平后的 `text`（正文原样、工具调用为 `名称 + 参数`、工具结果为其内部文本，截断上限与 Markdown/HTML 相同），另有可选的 `tool`（涉及的工具名）、`error`（结构化错误或带错误标记的结果）与 1 起的 `turn` 轮次号（首条用户消息之前的条目不带）。切片与其余格式走**完全相同的管线**——buildEntries → 脱敏预处理 → 过滤（含 `--query` 交集）——因此脱敏承诺逐行成立，绝不输出未脱敏的原始事件。不写头行、不嵌生成时间戳：同样的输入总是渲染出字节一致的输出（开不开 `--reproducible` 都一样）；范围与脱敏溯源信息放在 manifest 边车和其它格式里。`--out` 扩展名派生与多格式组合沿用既有规则，`/bundle --format jsonl` 会把 `transcript.jsonl` 打进审查 ZIP。
 
 ## 项目定位
 
@@ -109,13 +132,13 @@ Exported 23 messages (41 tool calls, 128450 tokens) → /path/to/cwd/dsh-transcr
 | 统计 | — | 面板计数器 | 框架各异 | **`/stats` 卡片 + 成本估算 + 工具排行** |
 | 谱系 / diff / 时间轴 | — | — | — | **Mermaid 谱系、编辑器 diff、轮次时间轴** |
 | 批量 | — | — | — | **`/archive --all --since`** |
-| 运维交付 | 浏览器 ZIP | 常见单次导出 | 记忆状态/索引 | **HTML/MD/JSON + `/stats` + `/archive`** |
+| 运维交付 | 浏览器 ZIP | 常见单次导出 | 记忆状态/索引 | **HTML/MD/JSON/JSONL + `/stats` + `/archive`** |
 
 官方生态说明（2026-09）：官方 `@deepseek-ai/dsh-session-log-export`（浏览器下载原始 JSONL/zstd ZIP，仅 JSONL 后端）与 `@deepseek-ai/dsh-session-stats`（基础统计投影）是原始工具层；本插件是其上的证据层——确定性复盘报告、SHA-256 manifest、脱敏、策略包、输出契约、`/diff` 与 `/bundle`。
 
 ## 模型可调用工具（v1.3）
 
-设置 `exposeTool: true` 可注册 `transcript_export`——与导出内核相同的类型化工具，模型可直接调用。预期桥接：`dsh-session-recall` 命中返回 `sessionId`，模型交给 `transcript_export`，用户磁盘上就有完整证据报告。每次调用一种格式（默认 `html`，可选 `md` / `json`），可选 `mask` / `manifest` / `last`；文件始终落到标准 `dsh-transcripts` 目录（或 `defaultDir`），带时间戳、不覆盖。该工具默认关闭，因为会把写本机文件的能力交给模型。
+设置 `exposeTool: true` 可注册 `transcript_export`——与导出内核相同的类型化工具，模型可直接调用。预期桥接：`dsh-session-recall` 命中返回 `sessionId`，模型交给 `transcript_export`，用户磁盘上就有完整证据报告。每次调用一种格式（默认 `html`，可选 `md` / `json`），可选 `mask` / `manifest` / `last`；文件始终落到标准 `dsh-transcripts` 目录（或 `defaultDir`），带时间戳、不覆盖。该工具默认关闭，因为会把写本机文件的能力交给模型。1.12 的 `--query` 与 `--jsonl` 目前是命令面能力，工具参数未变。
 
 ## HTML 报告长什么样
 
@@ -215,6 +238,8 @@ dsh plugin --profile web add github:kittimzhe/dsh-session-export
 ## 已知限制
 
 - 导出走受信的 `ctx.sessionQuery` 接缝；没有该服务的组合无法挂载本插件。
+- `--query` 需要具备全文检索的 session-query 后端（如官方 SQLite 后端）；不具备时命令降级为明确报错，而不是静默忽略该参数。
+- JSONL 切片不嵌头部或生成元数据——范围与脱敏溯源信息放在 manifest 边车和其它格式里。
 - Token 汇总按 assistant 消息的 `usage` 记录累加；适配器未上报 usage 的步骤计零。
 - 成本按配置牌价估算；仅配置 `pricing.cacheReadPerMillion` 时单独计算缓存读取成本，尚未建模缓存写入成本。
 - 脱敏基于模式匹配、尽力而为：覆盖常见凭据形态，不保证遮蔽所有可能的秘密。

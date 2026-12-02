@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createHash } from 'node:crypto'
 import { executeTranscript, parseTranscriptArgs, USAGE, id8 } from '../src/command.ts'
 import { atomicWriteFile } from '../src/util/atomicWrite.ts'
+import type { SessionEvent } from '@deepseek-ai/dsh-session'
 
 vi.mock('../src/util/atomicWrite.ts', () => ({ atomicWriteFile: vi.fn(async () => {}) }))
 
@@ -227,5 +228,277 @@ describe('--reproducible', () => {
       if (original === undefined) delete process.env.TZ
       else process.env.TZ = original
     }
+  })
+})
+
+// ── v1.12: --query (retrieval-filtered export) and --jsonl (evidence slices) ──
+
+const T12 = 1_700_000_000_000
+const SESSION12 = { version: 0, id: 'session-abcdefgh-1234', createdAt: T12, cwd: '/workspace' }
+
+function userMsg12(seq: number, text: string): SessionEvent {
+  return {
+    type: 'user/message', seq, time: T12 + seq, surfaceOp: 'append',
+    data: { role: 'user', source: { kind: 'input' }, content: [{ type: 'text', text }] },
+  } as unknown as SessionEvent
+}
+
+function asstMsg12(seq: number, text: string): SessionEvent {
+  return {
+    type: 'assistant/message', seq, time: T12 + seq, surfaceOp: 'append',
+    data: { message: { role: 'assistant', source: { kind: 'model', provider: 'deepseek', model: 'v4' }, content: [{ type: 'text', text }] } },
+  } as unknown as SessionEvent
+}
+
+// Layout: turn 1 = seq 1-2, turn 2 = seq 3-4, turn 3 = trailing user seq 5;
+// seq 7 is a log-only event that never joins the rendered surface.
+const EVENTS12: SessionEvent[] = [
+  userMsg12(1, 'fix the resume font'),
+  asstMsg12(2, 'on it, reading the css'),
+  userMsg12(3, 'Authorization: Bearer abc123def456ghi789jkl'),
+  asstMsg12(4, 'done, the font is serif now'),
+  userMsg12(5, 'ship it'),
+  { type: 'command/run', seq: 7, time: T12 + 7, surfaceOp: 'append', data: { name: 'stats' } } as unknown as SessionEvent,
+]
+
+function hit12(seq: number): Record<string, unknown> {
+  return { sessionId: SESSION12.id, seq, type: 'user/message', time: T12 + seq, surface: 'current', snippet: 'match' }
+}
+
+function makeCtx12(hitSeqs: number[] = [], withSearch = true): { ctx: unknown; searchEvents: ReturnType<typeof vi.fn> } {
+  const searchEvents = vi.fn(async () => ({ items: hitSeqs.map(hit12), session: SESSION12 }))
+  const ctx = {
+    sessionQuery: {
+      readSession: async () => ({ session: SESSION12, events: EVENTS12 }),
+      traceSession: async () => ({ ancestors: [], descendants: [] }),
+      ...(withSearch ? { searchEvents } : {}),
+    },
+  }
+  return { ctx, searchEvents }
+}
+
+async function run12(ctx: unknown, rawInput: string, config?: object): Promise<{ kind: string; text?: string }> {
+  vi.mocked(atomicWriteFile).mockClear()
+  return executeTranscript(ctx as never, { rawInput, agent: { session: { id: SESSION12.id } } } as never, config as never)
+}
+
+function writes12(): Map<string, string> {
+  return new Map(vi.mocked(atomicWriteFile).mock.calls.map(([path, content]) => [path, content as string]))
+}
+
+function markdown12(files: Map<string, string>): string {
+  const md = [...files.entries()].find(([, content]) => content.startsWith('# DSH Session Transcript'))
+  if (md === undefined) throw new Error('no markdown artifact written')
+  return md[1]
+}
+
+describe('v1.12 flags: --jsonl and --query parsing', () => {
+  it('--jsonl selects jsonl as the only format', () => {
+    const result = parseTranscriptArgs('--jsonl')
+    expect(result).toMatchObject({ jsonl: true, md: false, json: false, html: false })
+  })
+
+  it('--md --jsonl selects both formats; --json --jsonl too', () => {
+    expect(parseTranscriptArgs('--md --jsonl')).toMatchObject({ md: true, jsonl: true })
+    expect(parseTranscriptArgs('--json --jsonl')).toMatchObject({ json: true, jsonl: true, md: false })
+  })
+
+  it('USAGE advertises both new flags', () => {
+    expect(USAGE).toContain('--jsonl')
+    expect(USAGE).toContain('--query')
+  })
+
+  it('--query takes the rest of the line as one phrase', () => {
+    const result = parseTranscriptArgs('--turns 1:2 --query fix the resume font')
+    expect(result).toMatchObject({ query: 'fix the resume font', turns: { kind: 'range', from: 1, to: 2 } })
+  })
+
+  it('--query requires a phrase', () => {
+    expect(parseTranscriptArgs('--query')).toBe(`--query requires a search phrase.\n${USAGE}`)
+    expect(parseTranscriptArgs('--json --query')).toBe(`--query requires a search phrase.\n${USAGE}`)
+  })
+})
+
+describe('--query: retrieval-filtered export', () => {
+  it('intersects the entry set with the FTS hits and records query + hits in note and manifest', async () => {
+    const { ctx, searchEvents } = makeCtx12([3, 4])
+    const result = await run12(ctx, '--manifest --query font')
+    expect(result.kind).toBe('success')
+    expect(result.text).toContain('Exported 2 messages')
+    expect(searchEvents).toHaveBeenCalledTimes(1)
+    expect(searchEvents).toHaveBeenCalledWith(expect.objectContaining({ sessionId: SESSION12.id, query: 'font' }))
+    const files = writes12()
+    expect(markdown12(files)).toContain('Filtered view: --query "font" kept 2 of 2 matched events')
+    const manifestPath = [...files.keys()].find((path) => path.endsWith('.manifest.json'))!
+    const manifest = JSON.parse(files.get(manifestPath)!)
+    expect(manifest.scope.query).toBe('font')
+    expect(manifest.scope.queryHits).toBe(2)
+    expect(manifest.scope.entries).toBe(2)
+  })
+
+  it('fails fast with a clear degradation error when the backend lacks searchEvents', async () => {
+    const { ctx } = makeCtx12([1], false)
+    const result = await run12(ctx, '--query font')
+    expect(result.kind).toBe('error')
+    expect(result.text).toContain('does not support content search')
+    expect(result.text).toContain('--query needs the FTS capability of session-query')
+    expect(vi.mocked(atomicWriteFile)).not.toHaveBeenCalled()
+  })
+
+  it('--query × --turns: only hits inside the selected turns survive', async () => {
+    const { ctx } = makeCtx12([4])
+    const result = await run12(ctx, '--turns 1:2 --query font')
+    expect(result.kind).toBe('success')
+    expect(result.text).toContain('Exported 1 messages')
+    expect(markdown12(writes12())).toContain('Filtered view: turns 1-2 of 3; --query "font" kept 1 of 1 matched event')
+  })
+
+  it('errors without a report when every hit falls outside the selected turns', async () => {
+    const { ctx } = makeCtx12([5])
+    const result = await run12(ctx, '--turns 1:2 --query ship')
+    expect(result.kind).toBe('error')
+    expect(result.text).toContain('--query "ship" matched 1 event in session abcdefgh')
+    expect(result.text).toContain('none of them are in the exported view')
+    expect(vi.mocked(atomicWriteFile)).not.toHaveBeenCalled()
+  })
+
+  it('zero hits: clear message with a hint, no empty report', async () => {
+    const { ctx } = makeCtx12([])
+    const result = await run12(ctx, '--query nonexistent-phrase')
+    expect(result.kind).toBe('error')
+    expect(result.text).toContain('No events match --query "nonexistent-phrase" in session abcdefgh')
+    expect(result.text).toContain('Hint:')
+    expect(vi.mocked(atomicWriteFile)).not.toHaveBeenCalled()
+  })
+
+  it('counts hits that never join the rendered surface in the filter note', async () => {
+    // seq 7 is a log-only command event; seq 99 is not in the log at all.
+    const { ctx } = makeCtx12([1, 7, 99])
+    const result = await run12(ctx, '--query font')
+    expect(result.kind).toBe('success')
+    expect(result.text).toContain('Exported 1 messages')
+    expect(markdown12(writes12())).toContain('--query "font" kept 1 of 3 matched events (2 matched events fall outside the rendered surface)')
+  })
+
+  it('--id + --query: the search targets the requested session, not the current one', async () => {
+    const { ctx, searchEvents } = makeCtx12([1])
+    const result = await run12(ctx, '--id session-zzz9999-0000 --query font')
+    expect(result.kind).toBe('success')
+    expect(searchEvents).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'session-zzz9999-0000', query: 'font' }))
+  })
+
+  it('follows searchEvents cursor pagination to collect the full hit set', async () => {
+    let call = 0
+    const searchEvents = vi.fn(async () => {
+      call += 1
+      return call === 1 ? { items: [hit12(3)], nextCursor: 'cursor-2' } : { items: [hit12(4)], session: SESSION12 }
+    })
+    const ctx = {
+      sessionQuery: {
+        readSession: async () => ({ session: SESSION12, events: EVENTS12 }),
+        traceSession: async () => ({ ancestors: [], descendants: [] }),
+        searchEvents,
+      },
+    }
+    const result = await run12(ctx, '--query font')
+    expect(result.kind).toBe('success')
+    expect(searchEvents).toHaveBeenCalledTimes(2)
+    expect(searchEvents).toHaveBeenLastCalledWith(expect.objectContaining({ cursor: 'cursor-2' }))
+    expect(result.text).toContain('Exported 2 messages')
+  })
+
+  it('degrades a searchEvents failure to an error result', async () => {
+    const searchEvents = vi.fn(async () => {
+      throw new Error('index offline')
+    })
+    const ctx = {
+      sessionQuery: {
+        readSession: async () => ({ session: SESSION12, events: EVENTS12 }),
+        traceSession: async () => ({ ancestors: [], descendants: [] }),
+        searchEvents,
+      },
+    }
+    const result = await run12(ctx, '--query font')
+    expect(result.kind).toBe('error')
+    expect(result.text).toContain('Could not search session abcdefgh')
+    expect(result.text).toContain('index offline')
+    expect(vi.mocked(atomicWriteFile)).not.toHaveBeenCalled()
+  })
+})
+
+describe('--jsonl: evidence slices', () => {
+  it('writes one JSON object per line with a trailing newline', async () => {
+    const { ctx } = makeCtx12()
+    const result = await run12(ctx, '--jsonl')
+    expect(result.kind).toBe('success')
+    const files = writes12()
+    const jsonlPaths = [...files.keys()].filter((path) => path.endsWith('.jsonl'))
+    expect(jsonlPaths).toHaveLength(1)
+    const content = files.get(jsonlPaths[0]!)!
+    expect(content.endsWith('\n')).toBe(true)
+    const lines = content.slice(0, -1).split('\n')
+    expect(lines).toHaveLength(5) // the log-only command/run event never becomes a line
+    const first = JSON.parse(lines[0]!)
+    expect(first).toEqual({ seq: 1, time: T12 + 1, kind: 'user', role: 'user', text: 'fix the resume font', turn: 1 })
+    const third = JSON.parse(lines[2]!)
+    expect(third).toEqual({ seq: 3, time: T12 + 3, kind: 'user', role: 'user', text: 'Authorization: Bearer abc123def456ghi789jkl', turn: 2 })
+  })
+
+  it('masking applies to jsonl exactly like the other formats', async () => {
+    const { ctx } = makeCtx12()
+    const result = await run12(ctx, '--jsonl --mask')
+    expect(result.kind).toBe('success')
+    const content = [...writes12().entries()].find(([path]) => path.endsWith('.jsonl'))![1]
+    expect(content).toContain('[REDACTED]')
+    expect(content).not.toContain('abc123def456ghi789jkl')
+  })
+
+  it('derives the .jsonl extension from --out and pairs with other formats', async () => {
+    const { ctx } = makeCtx12()
+    await run12(ctx, '--md --jsonl --out /workspace/report.md')
+    expect([...writes12().keys()].sort()).toEqual(['/workspace/report.jsonl', '/workspace/report.md'])
+  })
+
+  it('appends .jsonl when --out has no matching extension', async () => {
+    const { ctx } = makeCtx12()
+    await run12(ctx, '--jsonl --out /workspace/slice')
+    expect([...writes12().keys()]).toEqual(['/workspace/slice.jsonl'])
+  })
+
+  it('rejects jsonl when the contract allows only other formats', async () => {
+    const { ctx } = makeCtx12()
+    const result = await run12(ctx, '--jsonl', { contract: { allowedFormats: ['json', 'html'] } })
+    expect(result.kind).toBe('error')
+    expect(result.text).toContain('jsonl not allowed')
+    expect(result.text).toContain('formats: json|html')
+    expect(vi.mocked(atomicWriteFile)).not.toHaveBeenCalled()
+  })
+
+  it('--reproducible: jsonl bytes and the manifest stay stable across runs', async () => {
+    const { ctx } = makeCtx12()
+    vi.spyOn(Date, 'now').mockReturnValue(T12 + 60_000)
+    const first = await run12(ctx, '--reproducible --jsonl --manifest')
+    const filesA = writes12()
+    vi.spyOn(Date, 'now').mockReturnValue(T12 + 120_000)
+    const second = await run12(ctx, '--reproducible --jsonl --manifest')
+    const filesB = writes12()
+    expect(first.kind).toBe('success')
+    expect(second.kind).toBe('success')
+    expect([...filesB]).toEqual([...filesA])
+    const manifest = JSON.parse(filesA.get([...filesA.keys()].find((path) => path.endsWith('.manifest.json'))!)!)
+    expect(manifest.artifacts).toHaveLength(1)
+    const content = filesA.get(manifest.artifacts[0].path)!
+    expect(manifest.artifacts[0].bytes).toBe(Buffer.byteLength(content, 'utf8'))
+    expect(manifest.artifacts[0].sha256).toBe(createHash('sha256').update(content).digest('hex'))
+  })
+
+  it('jsonl artifact bytes are identical across runs even without --reproducible', async () => {
+    const { ctx } = makeCtx12()
+    vi.spyOn(Date, 'now').mockReturnValue(T12 + 60_000)
+    await run12(ctx, '--jsonl --out /workspace/slice.jsonl')
+    const first = writes12().get('/workspace/slice.jsonl')!
+    vi.spyOn(Date, 'now').mockReturnValue(T12 + 120_000)
+    await run12(ctx, '--jsonl --out /workspace/slice.jsonl')
+    expect(writes12().get('/workspace/slice.jsonl')).toBe(first)
   })
 })

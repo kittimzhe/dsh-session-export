@@ -3,13 +3,19 @@
  *
  * Grammar (command-owned, per dsh-commands: consumers own their grammar):
  *   /transcript [path] [--id <sessionId>] [--out <path…>]
- *               [--json] [--md] [--html] [--full]
+ *               [--json] [--jsonl] [--md] [--html] [--full]
  *               [--last <duration>] [--last-turns <n>] [--turn <n>] [--turns <a>:<b>]
- *               [--errors-only] [--mask] [--mask-hash]
+ *               [--query <phrase>] [--errors-only] [--mask] [--mask-hash]
  *               [--manifest] [--reproducible]
  */
 import type { CommandInvocation, CommandResult } from '@deepseek-ai/dsh-commands'
 import type {} from '@deepseek-ai/dsh-session-query'
+import type {
+  SessionEventSearchPage,
+  SessionEventSearchRequest,
+  SessionSearchCursor,
+  SessionSearchExecContext,
+} from '@deepseek-ai/dsh-session-query'
 import type { Context } from '@deepseek-ai/cordis'
 import { SessionId, isAppendSurfaceEvent, deriveEventMessage } from '@deepseek-ai/dsh-session'
 import type { SessionEvent, SessionHeader } from '@deepseek-ai/dsh-session'
@@ -19,6 +25,7 @@ import { applyContract, checkFormats, checkPinnedDir, describeContract, type Con
 import type { LogOnlyLine, LineageInfo, LineageNode, RenderInput, TranscriptEntry, TranscriptTotals } from './types.ts'
 import { renderMarkdown } from './render/markdown.ts'
 import { renderJson } from './render/json.ts'
+import { renderJsonl } from './render/jsonl.ts'
 import { renderHtml } from './render/html.ts'
 import { computeStats } from './stats.ts'
 import { maskEntries } from './mask.ts'
@@ -30,7 +37,7 @@ import { atomicWriteFile } from './util/atomicWrite.ts'
 import { VERSION } from './version.ts'
 
 export const USAGE =
-  'Usage: /transcript [path] [--id <sessionId>] [--out <path>] [--json] [--md] [--html] [--full] [--last <duration>] [--last-turns <n>] [--turn <n>] [--turns <a>:<b>] [--errors-only] [--mask] [--mask-hash] [--manifest] [--reproducible]'
+  'Usage: /transcript [path] [--id <sessionId>] [--out <path>] [--json] [--jsonl] [--md] [--html] [--full] [--last <duration>] [--last-turns <n>] [--turn <n>] [--turns <a>:<b>] [--errors-only] [--query <phrase>] [--mask] [--mask-hash] [--manifest] [--reproducible]'
 
 /** Turn selection: the last N turns, or a 1-based inclusive turn range. */
 export type TurnSelection =
@@ -44,6 +51,10 @@ export interface TranscriptArgs {
   readonly md: boolean
   readonly html: boolean
   readonly full: boolean
+  /** `--jsonl`: emit a JSONL evidence slice (one entry per line) alongside the other formats. */
+  readonly jsonl?: boolean
+  /** `--query <phrase>`: intersect the entry set with upstream FTS hits for this phrase (phrase takes the rest of the line). */
+  readonly query?: string
   /** Epoch-millisecond lower bound from `--last`. */
   readonly since?: number
   /** 1-based turn selection from `--last-turns` / `--turn` / `--turns`. */
@@ -70,6 +81,8 @@ export function parseTranscriptArgs(rawInput: string): TranscriptArgs | string {
     md: boolean
     html: boolean
     full: boolean
+    jsonl?: boolean
+    query?: string
     since?: number
     turns?: TurnSelection
     reproducible?: boolean
@@ -110,6 +123,20 @@ export function parseTranscriptArgs(rawInput: string): TranscriptArgs | string {
       args.json = true
       i += 1
       continue
+    }
+    if (token === '--jsonl') {
+      args.jsonl = true
+      i += 1
+      continue
+    }
+    if (token === '--query') {
+      // The phrase takes the rest of the line (like --out), so multi-word
+      // queries work without a quoting layer; --query must therefore come
+      // after every other flag.
+      const rest = trimmed.slice(trimmed.indexOf('--query') + '--query'.length).trim()
+      if (rest.length === 0) return `--query requires a search phrase.\n${USAGE}`
+      args.query = rest
+      break
     }
     if (token === '--md') {
       args.md = true
@@ -201,7 +228,7 @@ export function parseTranscriptArgs(rawInput: string): TranscriptArgs | string {
     i += 1
   }
   if (args.outPath === undefined) args.outPath = positional
-  if (!args.json && !args.md && !args.html) args.md = true
+  if (!args.json && !args.md && !args.html && args.jsonl !== true) args.md = true
   return args
 }
 
@@ -338,6 +365,27 @@ export interface SessionTraceLike {
   descendants: unknown[]
 }
 
+/**
+ * The ctx.sessionQuery slice `/transcript` consumes, declared structurally
+ * (like dsh-session-recall's RecallQueryEngine) so minimal test engines
+ * typecheck. `searchEvents` is deliberately OPTIONAL: full-text search
+ * exists only when a search-capable backend (e.g. dsh-session-query-sqlite)
+ * is composed behind ctx.sessionQuery, so --query probes it at runtime with
+ * `typeof engine.searchEvents === 'function'` before use.
+ */
+export interface TranscriptQueryEngine {
+  readSession(sessionId: SessionId): Promise<{ session: SessionHeader; events: SessionEvent[] }>
+  traceSession(sessionId: SessionId): Promise<SessionTraceLike>
+  /** Within-session full-text search; present only on FTS-capable backends. */
+  searchEvents?(
+    request: SessionEventSearchRequest,
+    exec?: SessionSearchExecContext,
+  ): Promise<SessionEventSearchPage>
+}
+
+/** Safety valve for searchEvents cursor pagination: give up loudly instead of looping forever. */
+const QUERY_MAX_PAGES = 1000
+
 /** Fold a trace into render lineage (shared by /transcript and the export tool). */
 export function toLineageInfo(trace: SessionTraceLike): LineageInfo {
   return {
@@ -362,7 +410,15 @@ export function transcriptBasePath(baseDir: string, sessionIdRaw: string, epochM
 export function buildSessionManifest(input: {
   createdAt: number
   session: SessionHeader
-  scope: { entries: number; errorsOnly: boolean; since?: number; turns?: string; full: boolean }
+  scope: {
+    entries: number
+    errorsOnly: boolean
+    since?: number
+    turns?: string
+    query?: string
+    queryHits?: number
+    full: boolean
+  }
   mask: { mode: 'off' | 'mask' | 'hash' }
   outputs: ReadonlyArray<{ path: string; content: string }>
 }): ExportManifest {
@@ -418,6 +474,19 @@ export async function executeTranscript(
   if (typeof parsed === 'string') return { kind: 'error', text: parsed }
   const args = applyContract(config?.contract ?? {}, parsed)
 
+  // --query capability probe, before any I/O: only FTS-capable backends
+  // (e.g. dsh-session-query-sqlite) implement searchEvents. Fail fast and
+  // loud instead of silently ignoring the filter.
+  if (args.query !== undefined) {
+    const engine: TranscriptQueryEngine = ctx.sessionQuery
+    if (typeof engine.searchEvents !== 'function') {
+      return {
+        kind: 'error',
+        text: 'The current session backend does not support content search (--query needs the FTS capability of session-query, e.g. the dsh-session-query-sqlite backend).',
+      }
+    }
+  }
+
   const sessionIdRaw = args.sessionId ?? invocation.agent.session.id
   const sessionId = SessionId(String(sessionIdRaw))
 
@@ -469,7 +538,40 @@ export async function executeTranscript(
     entries = entries.filter((entry) => entry.time >= (args.since as number))
   }
 
-  const filterNote =
+  // --query: intersect the filtered entry set with the upstream FTS hits for
+  // this session. The hit set may include log-only events that never become
+  // rendered entries; the intersection happens at the TranscriptEntry layer
+  // and the dropped hits are counted in the filter note.
+  let queryInfo: { query: string; hits: number } | undefined
+  if (args.query !== undefined) {
+    const engine: TranscriptQueryEngine = ctx.sessionQuery
+    let seqs: Set<number>
+    try {
+      seqs = await collectQueryHits(engine, sessionId, args.query)
+    } catch (error) {
+      return {
+        kind: 'error',
+        text: `Could not search session ${id8(String(sessionIdRaw))} for --query "${args.query}": ${error instanceof Error ? error.message : String(error)}`,
+      }
+    }
+    const hits = seqs.size
+    if (hits === 0) {
+      return {
+        kind: 'error',
+        text: `No events match --query "${args.query}" in session ${id8(String(sessionIdRaw))} — nothing was exported.\nHint: try another phrase, or drop --query to export the full session.`,
+      }
+    }
+    entries = entries.filter((entry) => seqs.has(entry.seq))
+    if (entries.length === 0) {
+      return {
+        kind: 'error',
+        text: `--query "${args.query}" matched ${hits} event${hits === 1 ? '' : 's'} in session ${id8(String(sessionIdRaw))}, but none of them are in the exported view — nothing was exported.\nHint: widen or drop the other filters, or drop --query.`,
+      }
+    }
+    queryInfo = { query: args.query, hits }
+  }
+
+  const baseNote =
     args.errorsOnly && args.since !== undefined
       ? 'Filtered view: failed tool results with context, further limited by --last'
       : args.errorsOnly
@@ -479,6 +581,12 @@ export async function executeTranscript(
           : turnNote !== undefined
             ? `Filtered view: ${turnNote}`
             : undefined
+  const filterNote =
+    queryInfo === undefined
+      ? baseNote
+      : baseNote === undefined
+        ? `Filtered view: ${queryClause(queryInfo, entries.length)}`
+        : `${baseNote}; ${queryClause(queryInfo, entries.length)}`
 
   const totals = buildTotals(entries)
   const stats = computeStats(entries, config?.pricing)
@@ -509,8 +617,8 @@ export async function executeTranscript(
     const path =
       defaultPath !== undefined
         ? `${defaultPath}.html`
-        : args.outPath !== undefined && (args.md || args.json)
-          ? requireExtension(args.outPath.replace(/\.(md|json)$/i, ''), '.html')
+        : args.outPath !== undefined && (args.md || args.json || args.jsonl)
+          ? requireExtension(args.outPath.replace(/\.(md|json|jsonl)$/i, ''), '.html')
           : requireExtension(args.outPath, '.html')
     outputs.push({ path, content: renderHtml(input, config) })
   }
@@ -518,10 +626,19 @@ export async function executeTranscript(
     const path =
       defaultPath !== undefined
         ? `${defaultPath}.json`
-        : args.outPath !== undefined && (args.md || args.html)
-          ? requireExtension(args.outPath.replace(/\.(md|html)$/i, ''), '.json')
+        : args.outPath !== undefined && (args.md || args.html || args.jsonl)
+          ? requireExtension(args.outPath.replace(/\.(md|html|jsonl)$/i, ''), '.json')
           : requireExtension(args.outPath, '.json')
     outputs.push({ path, content: renderJson(input) })
+  }
+  if (args.jsonl === true) {
+    const path =
+      defaultPath !== undefined
+        ? `${defaultPath}.jsonl`
+        : args.outPath !== undefined && (args.md || args.json || args.html)
+          ? requireExtension(args.outPath.replace(/\.(md|json|html)$/i, ''), '.jsonl')
+          : requireExtension(args.outPath, '.jsonl')
+    outputs.push({ path, content: renderJsonl(input, config) })
   }
 
   const manifestOn = args.manifest || config?.manifest === true
@@ -530,13 +647,14 @@ export async function executeTranscript(
     manifestPath =
       defaultPath !== undefined
         ? `${defaultPath}.manifest.json`
-        : `${(args.outPath ?? 'transcript').replace(/\.(md|html|json)$/i, '')}.manifest.json`
+        : `${(args.outPath ?? 'transcript').replace(/\.(md|html|json|jsonl)$/i, '')}.manifest.json`
   }
 
   const requestedFormats: ExportFormat[] = []
   if (args.json) requestedFormats.push('json')
   if (args.html) requestedFormats.push('html')
-  if (!args.json && !args.html) requestedFormats.push('markdown')
+  if (args.jsonl) requestedFormats.push('jsonl')
+  if (!args.json && !args.html && !args.jsonl) requestedFormats.push('markdown')
   const formatProblem = checkFormats(config?.contract ?? {}, requestedFormats)
   if (formatProblem !== undefined) {
     return { kind: 'error', text: `${formatProblem}\n${describeContract(config?.contract ?? {})}` }
@@ -561,6 +679,7 @@ export async function executeTranscript(
           errorsOnly: args.errorsOnly,
           ...(args.since !== undefined ? { since: args.since } : {}),
           ...(turnNote !== undefined ? { turns: turnNote } : {}),
+          ...(queryInfo !== undefined ? { query: queryInfo.query, queryHits: queryInfo.hits } : {}),
           full: args.full,
         },
         mask: { mode: maskMode },
@@ -594,6 +713,40 @@ export async function executeTranscript(
     kind: 'success',
     text: `Exported ${totals.messages} messages (${totals.toolCalls} tool calls, ${totals.inputTokens + totals.outputTokens} tokens${maskNote}) → ${written}${manifestNote}${retentionNote}`,
   }
+}
+
+/**
+ * Page through `searchEvents` collecting every matched seq for one session
+ * query. Cursor pagination keeps the hit set complete regardless of the
+ * deployment's page size; {@link QUERY_MAX_PAGES} is the loud safety valve
+ * against a backend that never stops returning a nextCursor.
+ */
+async function collectQueryHits(engine: TranscriptQueryEngine, sessionId: SessionId, query: string): Promise<Set<number>> {
+  const search = engine.searchEvents
+  if (typeof search !== 'function') throw new Error('the session backend does not implement searchEvents')
+  const seqs = new Set<number>()
+  let cursor: SessionSearchCursor | undefined
+  let pages = 0
+  do {
+    const page = await search({ sessionId, query, ...(cursor !== undefined ? { cursor } : {}) })
+    for (const hit of page.items) seqs.add(hit.seq)
+    cursor = page.nextCursor
+    pages += 1
+    if (pages >= QUERY_MAX_PAGES && cursor !== undefined) {
+      throw new Error(`--query "${query}" returned more than ${QUERY_MAX_PAGES} result pages — narrow the phrase or export without --query`)
+    }
+  } while (cursor !== undefined)
+  return seqs
+}
+
+/** The --query clause appended to the filter note: kept counts plus the skipped-hit count. */
+function queryClause(info: { query: string; hits: number }, rendered: number): string {
+  const events = (n: number) => `event${n === 1 ? '' : 's'}`
+  const outside = info.hits - rendered
+  return (
+    `--query "${info.query}" kept ${rendered} of ${info.hits} matched ${events(info.hits)}` +
+    (outside > 0 ? ` (${outside} matched ${events(outside)} fall${outside === 1 ? 's' : ''} outside the rendered surface)` : '')
+  )
 }
 
 function requireExtension(path: string | undefined, ext: string): string {

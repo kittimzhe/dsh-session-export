@@ -1,6 +1,7 @@
 import { afterAll, describe, expect, it } from 'vitest'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
+import { inflateRawSync } from 'node:zlib'
 import type { SessionEvent, SessionHeader } from '@deepseek-ai/dsh-session'
 import { parseBundleArgs, executeBundle, type BundleArgs } from '../src/bundleCommand.ts'
 
@@ -47,6 +48,17 @@ describe('parseBundleArgs', () => {
     const a = parseBundleArgs('--mask --manifest --errors-only') as BundleArgs
     expect(a.mask).toBe(true); expect(a.manifest).toBe(true); expect(a.errorsOnly).toBe(true)
   })
+  it('--format jsonl parses and suppresses the html default', () => {
+    const a = parseBundleArgs('--format jsonl') as BundleArgs
+    expect(a.jsonl).toBe(true); expect(a.html).toBe(false); expect(a.md).toBe(false); expect(a.json).toBe(false)
+  })
+  it('--jsonl is shorthand for --format jsonl', () => {
+    const a = parseBundleArgs('--jsonl') as BundleArgs
+    expect(a.jsonl).toBe(true); expect(a.html).toBe(false)
+  })
+  it('errors: unknown format still rejected', () => {
+    expect(typeof parseBundleArgs('--format xml')).toBe('string')
+  })
   it('errors: unknown flag', () => { expect(typeof parseBundleArgs('--nope')).toBe('string') })
   it('errors: bad duration', () => { expect(typeof parseBundleArgs('--last banana')).toBe('string') })
 })
@@ -90,6 +102,30 @@ describe('executeBundle', () => {
 
   it('--last recent produces empty bundle (fixture is 2022)', async () => {
     expect(await bundle('--last 30m')).toContain('Bundled →')
+  })
+
+  it('--format jsonl packs a transcript.jsonl evidence slice', async () => {
+    const text = await bundle('--format jsonl')
+    expect(text).toContain('jsonl')
+    expect(text).not.toContain('html')
+    const zipPath = text.match(/→ (.+?) \(/)![1]!
+    const raw = readFileSync(zipPath)
+    // The entry name is stored verbatim in the local-file header.
+    const nameIdx = raw.indexOf(Buffer.from('transcript.jsonl'))
+    expect(nameIdx).toBeGreaterThan(0)
+    // Inflate the local header's deflate stream and check the slice content.
+    const nameLen = raw.readUInt16LE(nameIdx - 30 + 26)
+    const compSize = raw.readUInt32LE(nameIdx - 30 + 18)
+    const start = nameIdx + nameLen
+    const jsonl = inflateRawSync(raw.subarray(start, start + compSize)).toString('utf8')
+    const lines = jsonl.slice(0, -1).split('\n')
+    expect(lines).toHaveLength(2) // userMsg(1) + asstMsg(2)
+    for (const line of lines) expect(() => JSON.parse(line)).not.toThrow()
+    expect(JSON.parse(lines[0]!)).toMatchObject({ seq: 1, kind: 'user', text: 'hi' })
+  })
+
+  it('--format jsonl --format md packs both transcript parts', async () => {
+    expect(await bundle('--format jsonl --format md')).toContain('(md/jsonl)')
   })
 })
 
