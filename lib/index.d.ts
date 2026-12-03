@@ -171,6 +171,12 @@ interface MaskOptions {
 }
 /**
  * Mask a read-only entry list into a new array with masked copies.
+ *
+ * Each output entry is a shallow copy sharing every untouched field (and
+ * the whole input message when no rule hit it); only entries, messages,
+ * block arrays, and blocks along the path to a rewritten text value are
+ * newly allocated. Large sessions no longer pay a full deep clone per
+ * message.
  * @param entries - Original entries (never mutated).
  * @param options - Mask options.
  * @returns New entry array with masked message content; entry/ordering metadata unchanged.

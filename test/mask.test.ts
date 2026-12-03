@@ -88,6 +88,149 @@ describe('maskEntries', () => {
   })
 })
 
+describe('maskEntries structural sharing', () => {
+  it('shares the whole message when no rule matched, while the entry is a fresh shallow copy', () => {
+    const original: TranscriptEntry = {
+      seq: 3,
+      time: 0,
+      kind: 'assistant',
+      message: {
+        id: 'm3' as never,
+        role: 'assistant',
+        source: { kind: 'model', provider: 'p', model: 'm' } as never,
+        content: [
+          { type: 'text', text: 'plain text without secrets' },
+          { type: 'tool-call', id: 'c3' as never, name: 'read', arguments: '{"path":"/x"}' },
+        ],
+      },
+    }
+    const masked = maskEntries([original])
+    expect(masked[0]).not.toBe(original)
+    expect(masked[0]?.message).toBe(original.message)
+    expect(masked[0]?.message.content[0]).toMatchObject({ type: 'text', text: 'plain text without secrets' })
+    expect(masked[0]?.message.content[1]).toMatchObject({ type: 'tool-call', arguments: '{"path":"/x"}' })
+  })
+
+  it('copies only along the path to a hit; untouched blocks keep the input references and the input stays equal to its pre-mask snapshot', () => {
+    const original: TranscriptEntry = {
+      seq: 4,
+      time: 0,
+      kind: 'assistant',
+      message: {
+        id: 'm4' as never,
+        role: 'assistant',
+        source: { kind: 'model', provider: 'p', model: 'm' } as never,
+        content: [
+          { type: 'text', text: 'mail me at a@b.io' },
+          { type: 'tool-call', id: 'c4' as never, name: 'bash', arguments: '{"cmd":"ls"}' },
+          { type: 'image', attachment: { id: 'img1' } as never },
+        ],
+      },
+    }
+    const snapshot = structuredClone(original)
+    const masked = maskEntries([original])
+    // Output: only the hit text block is rewritten.
+    expect(masked[0]?.message.content[0]).toMatchObject({ type: 'text', text: 'mail me at [EMAIL]' })
+    // Sharing: the message and the hit block are new; everything else is shared.
+    expect(masked[0]?.message).not.toBe(original.message)
+    expect(masked[0]?.message.content).not.toBe(original.message.content)
+    expect(masked[0]?.message.content[0]).not.toBe(original.message.content[0])
+    expect(masked[0]?.message.content[1]).toBe(original.message.content[1])
+    expect(masked[0]?.message.content[2]).toBe(original.message.content[2])
+    expect(masked[0]?.message.source).toBe(original.message.source)
+    // Input not polluted: the original still equals its pre-mask snapshot,
+    // field by field.
+    expect(original).toEqual(snapshot)
+    expect(original.message.content[0]).toMatchObject({ type: 'text', text: 'mail me at a@b.io' })
+    expect(original.message.content[1]).toMatchObject({ type: 'tool-call', arguments: '{"cmd":"ls"}' })
+  })
+
+  it('deep-nested tool-result hit: output correct, input unchanged, untouched nested sibling shared', () => {
+    const original: TranscriptEntry = {
+      seq: 5,
+      time: 0,
+      kind: 'tool-result',
+      message: {
+        id: 'm5' as never,
+        role: 'user',
+        source: { kind: 'tool', callId: 'c5' as never } as never,
+        content: [
+          {
+            type: 'tool-result',
+            toolCallId: 'c5' as never,
+            isError: true,
+            content: [
+              { type: 'text', text: 'user jack@example.com' },
+              { type: 'text', text: 'clean sibling line' },
+            ],
+          },
+        ],
+      },
+    }
+    const snapshot = structuredClone(original)
+    const masked = maskEntries([original])
+    // Typed views of the input's and the output's tool-result wrapper block.
+    const outerIn = original.message.content[0] as { type: 'tool-result'; toolCallId: string; isError: boolean; content: Array<{ type: string; text: string }> }
+    const outer = masked[0]?.message.content[0] as typeof outerIn | undefined
+    // Output: the hit nested text is masked, the sibling is verbatim.
+    expect(outer).toMatchObject({
+      type: 'tool-result',
+      isError: true,
+      content: [{ type: 'text', text: 'user [EMAIL]' }, { type: 'text', text: 'clean sibling line' }],
+    })
+    // Sharing: the wrapper block is copied, its untouched sibling is shared.
+    expect(outer).not.toBe(outerIn)
+    expect(outer?.content).not.toBe(outerIn.content)
+    expect(outer?.content[1]).toBe(outerIn.content[1])
+    expect(outer?.toolCallId).toBe(outerIn.toolCallId)
+    // Input not polluted.
+    expect(original).toEqual(snapshot)
+    expect(outerIn.content[0]!).toMatchObject({ type: 'text', text: 'user jack@example.com' })
+    expect(outerIn.content[1]!).toMatchObject({ type: 'text', text: 'clean sibling line' })
+  })
+
+  it('hash-mode hits share structure the same way and leave the input untouched', () => {
+    const original: TranscriptEntry = {
+      seq: 6,
+      time: 0,
+      kind: 'user',
+      message: {
+        id: 'm6' as never,
+        role: 'user',
+        source: { kind: 'input' } as never,
+        content: [
+          { type: 'text', text: 'Bearer abc123XYZ-_+/==' },
+          { type: 'text', text: 'no secrets here' },
+        ],
+      },
+    }
+    const snapshot = structuredClone(original)
+    const masked = maskEntries([original], { mode: 'hash' })
+    expect(masked[0]?.message.content[0]).toMatchObject({ type: 'text', text: expect.stringMatching(/^Bearer #[0-9a-f]{8}$/) })
+    expect(masked[0]?.message.content[1]).toBe(original.message.content[1])
+    expect(original).toEqual(snapshot)
+    expect(original.message.content[0]).toMatchObject({ type: 'text', text: 'Bearer abc123XYZ-_+/==' })
+  })
+
+  it('masking the same input twice yields identical results (no cross-run pollution)', () => {
+    const original: TranscriptEntry = {
+      seq: 7,
+      time: 0,
+      kind: 'user',
+      message: {
+        id: 'm7' as never,
+        role: 'user',
+        source: { kind: 'input' } as never,
+        content: [{ type: 'text', text: 'key sk-abcdefghijklmnopqrstuvwxyz' }],
+      },
+    }
+    const first = maskEntries([original])
+    const second = maskEntries([original])
+    expect(second[0]?.message.content[0]).toMatchObject(first[0]?.message.content[0] as object)
+    expect(original.message.content[0]).toMatchObject({ type: 'text', text: 'key sk-abcdefghijklmnopqrstuvwxyz' })
+  })
+})
+
 describe('hash mode', () => {
   it('replaces secrets with deterministic #xxxxxxxx markers', () => {
     const out = maskText('Authorization: Bearer abc123XYZ-_+/==', { mode: 'hash' })

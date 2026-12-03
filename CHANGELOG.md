@@ -1,3 +1,11 @@
+## 1.12.1 — 2026-12-03
+
+Memory and CPU hot-path fixes for large sessions (no behavior change: all report bytes are identical).
+
+- Masking no longer deep-clones every message. `maskEntries` used to `structuredClone` each entry's message before redaction, amplifying large-session memory 3–4×; it now shallow-copies the entry and allocates new objects only along the path to a rewritten field — hit text/reasoning bodies, tool-call argument strings, and tool-result nested text produce a new block (and, for tool results, a new inner content array), while untouched blocks, `source`, ids, and messages with no hits keep referencing the input objects. Inputs were never mutated before and still are not; verified byte-identical output by md5 against 1.12.0 `--reproducible` artifacts (md/json/html/jsonl/manifest × mask off/on/hash, plus `--errors-only`, `--full`, and extra `maskPatterns` runs).
+- HTML rendering no longer rescales error ordinals per entry. The per-error `errorNo` rescan from the head of the transcript — O(errors × entries) on large sessions — is replaced by one linear pre-pass that builds an entry-index → ordinal map with O(1) lookups. Rendered HTML is byte-identical.
+- 5 new tests (input not polluted after masking with shared references, deep-nested tool-result hits with shared untouched siblings, hash-mode sharing, whole-message sharing when clean, repeated masking of one input); suite 308/308 green.
+
 ## 1.12.0 — 2026-12-02
 
 Retrieval-filtered exports (`--query`) and machine-readable JSONL evidence slices (`--jsonl`).

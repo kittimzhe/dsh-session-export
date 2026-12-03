@@ -427,13 +427,16 @@ function renderFilterNote(input: RenderInput): string {
 function renderTurns(input: RenderInput, options: HtmlRenderOptions): string {
   const lang = options.lang ?? 'en'
   const spans = computeTurnSpans(input.entries)
+  // One linear pass up front: error ordinals are looked up per entry, and a
+  // per-entry rescan from the head would make large sessions quadratic.
+  const errorNos = computeErrorNos(input.entries)
   return spans
     .map((span, index) => {
       const slice = input.entries.slice(span.from, span.to + 1)
       const hasError = slice.some(isEntryError)
       const ms = Math.max(0, span.endTime - span.startTime)
       const body = slice
-        .map((entry, offset) => renderEntry(entry, options, isEntryError(entry) ? errorNo(input, span.from + offset) : undefined))
+        .map((entry, offset) => renderEntry(entry, options, isEntryError(entry) ? errorNos.get(span.from + offset) : undefined))
         .join('\n')
       const flag = hasError ? ' <span class="fail">⚠</span>' : ''
       return `<details class="turn" id="turn-${index + 1}" open><summary>${escapeHtml(tf('turn', lang, { n: index + 1 }))} <span class="turn-meta">${escapeHtml(formatDuration(ms))} · ${escapeHtml(tf('entriesCount', lang, { n: slice.length }))}</span>${flag}</summary>${body}</details>`
@@ -441,13 +444,21 @@ function renderTurns(input: RenderInput, options: HtmlRenderOptions): string {
     .join('\n')
 }
 
-/** Stable error ordinal for an entry: 1-based position among error entries. */
-function errorNo(input: RenderInput, entryIndex: number): number | undefined {
+/**
+ * Stable error ordinal per entry index: the 1-based position of each error
+ * entry among all error entries, in log order. Computed in one linear pass
+ * so per-entry lookup stays O(1); non-error indices are absent.
+ */
+function computeErrorNos(entries: RenderInput['entries']): Map<number, number> {
+  const errorNos = new Map<number, number>()
   let n = 0
-  for (let i = 0; i <= entryIndex; i += 1) {
-    if (isEntryError(input.entries[i] as never)) n += 1
+  for (let i = 0; i < entries.length; i += 1) {
+    if (isEntryError(entries[i] as never)) {
+      n += 1
+      errorNos.set(i, n)
+    }
   }
-  return n === 0 || !isEntryError(input.entries[entryIndex] as never) ? undefined : n
+  return errorNos
 }
 
 /** Sticky toolbar: TOC chips (top/timeline/tools/turns/errors) + live search box. */

@@ -13,7 +13,7 @@
  * @module dsh-session-export/mask
  */
 import { createHash } from 'node:crypto'
-import type { Message } from '@deepseek-ai/dsh-llm'
+import type { ContentBlock, Message } from '@deepseek-ai/dsh-llm'
 import type { TranscriptEntry } from './types.ts'
 
 /** How matched secrets are replaced. */
@@ -115,25 +115,94 @@ function hashMarker(secret: string): string {
  * Mask user-visible text inside a message's content blocks. Structural
  * fields (ids, names, kinds) stay verbatim so tool-call/result pairing
  * and lineage references keep resolving.
- * @param message - Message to mask (mutated in place for efficiency).
+ *
+ * Structural sharing keeps the copies shallow: the message object and its
+ * content array are copied only along the path to a rewritten block, and
+ * every untouched block keeps referencing the input object. The input is
+ * never mutated.
+ * @param message - Message to mask (never mutated).
  * @param rules - Compiled rules.
+ * @returns Masked message (the same reference when nothing matched).
  */
-function maskMessage(message: Message, rules: readonly MaskRule[], mode: MaskMode): void {
-  for (const block of message.content) {
+function maskMessage(message: Message, rules: readonly MaskRule[], mode: MaskMode): Message {
+  const content = maskTopLevelBlocks(message.content, rules, mode)
+  return content === message.content ? message : { ...message, content }
+}
+
+/**
+ * Mask one top-level content-block list. Text/reasoning bodies, tool-call
+ * argument strings, and (one level down) tool-result text are the only
+ * rewritten fields; image/file blocks and unknown extensions pass through
+ * by reference.
+ * @param blocks - Original blocks (never mutated).
+ * @param rules - Compiled rules.
+ * @returns Masked blocks (the same reference when nothing matched).
+ */
+function maskTopLevelBlocks(blocks: readonly ContentBlock[], rules: readonly MaskRule[], mode: MaskMode): ContentBlock[] {
+  let out: ContentBlock[] | undefined
+  for (let i = 0; i < blocks.length; i += 1) {
+    const block = blocks[i] as ContentBlock
+    let masked: ContentBlock
     if (block.type === 'text' || block.type === 'reasoning') {
-      block.text = applyRules(block.text, rules, mode)
+      const text = applyRules(block.text, rules, mode)
+      masked = text === block.text ? block : { ...block, text }
     } else if (block.type === 'tool-call') {
-      block.arguments = applyRules(block.arguments, rules, mode)
+      const args = applyRules(block.arguments, rules, mode)
+      masked = args === block.arguments ? block : { ...block, arguments: args }
     } else if ('content' in block) {
-      for (const inner of block.content) {
-        if (inner.type === 'text') inner.text = applyRules(inner.text, rules, mode)
-      }
+      const inner = maskResultText(block.content, rules, mode)
+      masked = inner === block.content ? block : { ...block, content: inner }
+    } else {
+      masked = block
     }
+    if (out === undefined) {
+      // Copy lazily: slots before the first hit keep the original references.
+      if (masked === block) continue
+      out = blocks.slice(0, i)
+    }
+    // Untouched blocks after the first hit are pushed as the shared originals.
+    out.push(masked)
   }
+  return out ?? (blocks as ContentBlock[])
+}
+
+/**
+ * Mask the nested text blocks of a tool result — text only, matching the
+ * documented mask surface: no recursion into deeper structure.
+ * @param blocks - Original nested blocks (never mutated).
+ * @param rules - Compiled rules.
+ * @returns Masked nested blocks (the same reference when nothing matched).
+ */
+function maskResultText(blocks: readonly ContentBlock[], rules: readonly MaskRule[], mode: MaskMode): ContentBlock[] {
+  let out: ContentBlock[] | undefined
+  for (let i = 0; i < blocks.length; i += 1) {
+    const inner = blocks[i] as ContentBlock
+    let masked: ContentBlock
+    if (inner.type !== 'text') {
+      masked = inner
+    } else {
+      const text = applyRules(inner.text, rules, mode)
+      masked = text === inner.text ? inner : { ...inner, text }
+    }
+    if (out === undefined) {
+      // Copy lazily: slots before the first hit keep the original references.
+      if (masked === inner) continue
+      out = blocks.slice(0, i)
+    }
+    // Untouched blocks after the first hit are pushed as the shared originals.
+    out.push(masked)
+  }
+  return out ?? (blocks as ContentBlock[])
 }
 
 /**
  * Mask a read-only entry list into a new array with masked copies.
+ *
+ * Each output entry is a shallow copy sharing every untouched field (and
+ * the whole input message when no rule hit it); only entries, messages,
+ * block arrays, and blocks along the path to a rewritten text value are
+ * newly allocated. Large sessions no longer pay a full deep clone per
+ * message.
  * @param entries - Original entries (never mutated).
  * @param options - Mask options.
  * @returns New entry array with masked message content; entry/ordering metadata unchanged.
@@ -144,14 +213,7 @@ export function maskEntries(
 ): TranscriptEntry[] {
   const rules = compileRules(options)
   const mode = options?.mode ?? 'mask'
-  return entries.map((entry) => ({
-    ...entry,
-    message: (() => {
-      const copy = structuredClone(entry.message)
-      maskMessage(copy, rules, mode)
-      return copy
-    })(),
-  }))
+  return entries.map((entry) => ({ ...entry, message: maskMessage(entry.message, rules, mode) }))
 }
 
 /**
