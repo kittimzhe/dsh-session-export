@@ -1,3 +1,11 @@
+## 1.12.2 — 2026-12-17
+
+DSH 0.3.0-rc compatibility, and slash-menu commands that wait for their arguments.
+
+- **Compatibility with the DSH 0.3.0-rc train.** Peer ranges for `@deepseek-ai/dsh-commands`, `@deepseek-ai/dsh-llm`, `@deepseek-ai/dsh-session`, `@deepseek-ai/dsh-session-query`, and `@deepseek-ai/dsh-tools` gain `>=0.3.0-rc.1` (the explicit prerelease bound, since semver tuple rules ignore `0.3.x` ranges for prereleases). `@deepseek-ai/cordis` `^4.0.2` already covers the 4.2.x runtime. Upstream 0.3.0-rc.x keeps the `SessionEvent` surface shape and the `sessionQuery`/`commands`/`tools` methods this plugin uses; the persisted-log filename change (`session.v4.jsonl(.zstd)`) does not reach this plugin, which reads through `sessionQuery`.
+- **Fix: commands selected from the slash menu wait for arguments** (#18, reported by @CloudLab-NEU). `/transcript`, `/archive`, `/stats`, `/diff`, and `/bundle` registered without an `input` declaration, so DSH treated them as bare one-shot commands and executed them immediately with empty arguments on slash-menu selection (Tab / Enter) instead of inserting the command for the user to type flags. Each registration now carries an `input: { hint }`; a new `test/commandRegistration.test.ts` locks all five definitions.
+- 310 tests, including the two new registration guards.
+
 ## 1.12.1 — 2026-12-03
 
 Memory and CPU hot-path fixes for large sessions (no behavior change: all report bytes are identical).
