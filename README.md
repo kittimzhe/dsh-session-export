@@ -4,6 +4,8 @@ English | [中文](https://github.com/kittimzhe/dsh-session-export/blob/main/REA
 
 [![CI](https://github.com/kittimzhe/dsh-session-export/actions/workflows/test.yml/badge.svg)](https://github.com/kittimzhe/dsh-session-export/actions/workflows/test.yml) [![npm version](https://img.shields.io/npm/v/dsh-session-export)](https://www.npmjs.com/package/dsh-session-export) [![npm downloads](https://img.shields.io/npm/dm/dsh-session-export)](https://www.npmjs.com/package/dsh-session-export) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://github.com/kittimzhe/dsh-session-export/blob/main/LICENSE)
 
+**If this plugin helps you, a ⭐ helps other DSH users find it.**
+
 Deterministic session evidence reports for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness): `/transcript` writes a **styled single-file HTML report** or Markdown/JSON/JSONL transcript, `/stats` prints a terminal stats card, and `/archive` writes raw session logs as per-session ZIPs — all to a **host path**, on any persistence backend (JSONL or SQLite).
 
 **Reads the session log itself through `ctx.sessionQuery` — no recorder, no resident memory, no drift.** Sessions that existed before the plugin was installed export just as well as live ones.
@@ -259,6 +261,10 @@ npm run bundle      # tsdown -> lib/
 ## License
 
 [MIT](LICENSE)
+
+## Support
+
+If `dsh-session-export` saves you time, a star helps other DSH users find it — and tells us the toolchain is worth continuing.
 
 ## Community
 
