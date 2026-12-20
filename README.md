@@ -54,7 +54,7 @@ All three read through the same trusted `ctx.sessionQuery` seam.
 | `/transcript` | Export the current session → `<session cwd>/dsh-transcripts/transcript-<id8>-<timestamp>.md` |
 | `/transcript --html` | **Single-file HTML report**: KPI cards, turn timeline, tool ranking, error highlighting, dark/light theme, print-to-PDF |
 | `/transcript --json` / `--md` / `--html` / `--jsonl` | Pick any combination of formats |
-| `/transcript <path>` / `--out <path>` | Write to the given path (spaces allowed after `--out`) |
+| `/transcript <path>` / `--out <path>` | Write to the given path (spaces allowed after `--out`; parsing stops at the next `--flag`, so flags may follow it) |
 | `/transcript --id <sessionId>` | Export another session |
 | `/transcript --query <phrase>` | **Retrieval-filtered export**: keep only the entries the session-query full-text search matches, intersected with the other filters (needs a search-capable backend, e.g. the shipped SQLite one) |
 | `/transcript --jsonl` | **JSONL evidence slice**: one JSON object per entry (`seq`/`time`/`kind`/`role`/`text` plus optional `tool`/`error`/`turn`) — same pipeline as the other formats, masking included |
@@ -80,7 +80,7 @@ Like every `ctx.commands` command, all five run on the human-command plane: resu
 
 ## Query-filtered export (`--query`, v1.12)
 
-`/transcript --query <phrase>` searches first and renders second: the session-query backend's full-text search finds the events matching the phrase inside one session, and the export keeps only the rendered entries whose seq is in that hit set — **intersected** with `--last-turns` / `--turn` / `--turns` / `--last` / `--errors-only` like every other filter. The phrase takes the rest of the command line, so multi-word queries need no quoting (put `--query` last, like `--out`). The report's filter note and the manifest scope record the phrase, the raw hit count, and how many matched events fell outside the rendered surface (log-only events can match the search but never render).
+`/transcript --query <phrase>` searches first and renders second: the session-query backend's full-text search finds the events matching the phrase inside one session, and the export keeps only the rendered entries whose seq is in that hit set — **intersected** with `--last-turns` / `--turn` / `--turns` / `--last` / `--errors-only` like every other filter. The phrase takes the rest of the command line, so multi-word queries need no quoting (put `--query` last; unlike `--out`, it consumes the remaining tokens). The report's filter note and the manifest scope record the phrase, the raw hit count, and how many matched events fell outside the rendered surface (log-only events can match the search but never render).
 
 **Upstream locates, this plugin turns the hit into evidence**: `dsh-session-recall` finds the session, then `/transcript --id <hit sessionId> --query <phrase>` produces the evidence slice for exactly that conversation — the intended one-liner for cross-session review.
 

@@ -54,7 +54,7 @@ Exported 23 messages (41 tool calls, 128450 tokens) → /path/to/cwd/dsh-transcr
 | `/transcript` | 导出当前会话 → `<会话 cwd>/dsh-transcripts/transcript-<id8>-<时间戳>.md` |
 | `/transcript --html` | **单文件 HTML 报告**：KPI 卡片、轮次时间轴、工具排行、错误高亮、暗/亮主题、打印转 PDF |
 | `/transcript --json` / `--md` / `--html` / `--jsonl` | 任意组合输出格式 |
-| `/transcript <path>` / `--out <path>` | 写入指定路径（`--out` 后允许空格） |
+| `/transcript <path>` / `--out <path>` | 写入指定路径（`--out` 后允许空格；遇到下一个 `--flag` 即停止解析路径，因此 flag 可写在 `--out` 之后） |
 | `/transcript --id <sessionId>` | 导出另一个会话 |
 | `/transcript --query <phrase>` | **检索式导出**：只保留被 session-query 全文检索命中的条目，与其它筛选取交集（需要具备检索能力的后端，如官方 SQLite 后端） |
 | `/transcript --jsonl` | **JSONL 证据切片**：一行一个 JSON 对象（`seq`/`time`/`kind`/`role`/`text`，可选 `tool`/`error`/`turn`）——与其余格式同一管线，脱敏同样生效 |
@@ -80,7 +80,7 @@ Exported 23 messages (41 tool calls, 128450 tokens) → /path/to/cwd/dsh-transcr
 
 ## 检索式导出（`--query`，v1.12）
 
-`/transcript --query <phrase>` 先检索后渲染：由 session-query 后端的全文检索在**这一个会话内**找出命中查询词的事件集合，导出时只保留 seq 落在命中集合里的可渲染条目，并与 `--last-turns` / `--turn` / `--turns` / `--last` / `--errors-only` 等既有筛选**取交集**。查询词取当前行余下的全部内容，多词短语无需引号（因此 `--query` 要像 `--out` 一样放在最后）。报告的 filter note 与 manifest scope 会如实记录查询词、原始命中数，以及有多少命中事件落在渲染表面之外（log-only 事件可能被检索命中，但永远不会被渲染）。
+`/transcript --query <phrase>` 先检索后渲染：由 session-query 后端的全文检索在**这一个会话内**找出命中查询词的事件集合，导出时只保留 seq 落在命中集合里的可渲染条目，并与 `--last-turns` / `--turn` / `--turns` / `--last` / `--errors-only` 等既有筛选**取交集**。查询词取当前行余下的全部内容，多词短语无需引号（因此 `--query` 要放在最后；与 `--out` 不同，它会吃掉后面所有 token）。报告的 filter note 与 manifest scope 会如实记录查询词、原始命中数，以及有多少命中事件落在渲染表面之外（log-only 事件可能被检索命中，但永远不会被渲染）。
 
 **上游定位、本插件成证据**：`dsh-session-recall` 负责跨会话检索定位，本插件把命中的会话变成磁盘上的证据——`/transcript --id <命中的 sessionId> --query <短语>` 就是跨会话复盘的一行式组合。
 

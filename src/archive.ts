@@ -93,16 +93,7 @@ export function parseArchiveArgs(rawInput: string): ArchiveArgs | string {
     noDescendants: false,
   }
 
-  const outIndex = trimmed.indexOf('--out')
-  let tokenSource = trimmed
-  if (outIndex !== -1) {
-    const rest = trimmed.slice(outIndex + '--out'.length).trim()
-    if (rest.length === 0) return `--out requires a directory path.\n${ARCHIVE_USAGE}`
-    args.outDir = rest
-    tokenSource = trimmed.slice(0, outIndex).trim()
-  }
-
-  const tokens = tokenSource.length === 0 ? [] : tokenSource.split(/\s+/)
+  const tokens = trimmed.split(/\s+/)
   let i = 0
   while (i < tokens.length) {
     const token = tokens[i]
@@ -113,6 +104,18 @@ export function parseArchiveArgs(rawInput: string): ArchiveArgs | string {
       if (args.sessionId !== undefined) return `--id may be given only once.\n${ARCHIVE_USAGE}`
       args.sessionId = value
       i += 2
+      continue
+    }
+    if (token === '--out') {
+      if (args.outDir !== undefined) return `--out may be given only once.\n${ARCHIVE_USAGE}`
+      // A directory path may contain spaces; take following tokens until the
+      // next flag so `/archive --out /tmp/arc --all` still parses --all.
+      let end = i + 1
+      while (end < tokens.length && !(tokens[end] as string).startsWith('--')) end += 1
+      const value = tokens.slice(i + 1, end).join(' ')
+      if (value.length === 0) return `--out requires a directory path.\n${ARCHIVE_USAGE}`
+      args.outDir = value
+      i = end
       continue
     }
     if (token === '--all') {

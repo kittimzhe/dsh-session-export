@@ -69,6 +69,18 @@ export interface TranscriptArgs {
   readonly manifest: boolean
 }
 
+/** Raw text after the token at `index` in `tokens` (split from `trimmed`). */
+function restAfterToken(trimmed: string, tokens: readonly string[], index: number): string {
+  let cursor = 0
+  for (let i = 0; i <= index; i += 1) {
+    const token = tokens[i] as string
+    const found = trimmed.indexOf(token, cursor)
+    if (found < 0) return ''
+    cursor = found + token.length
+  }
+  return trimmed.slice(cursor).trim()
+}
+
 /** Parse raw command input; returns args or a usage-error string. */
 export function parseTranscriptArgs(rawInput: string): TranscriptArgs | string {
   const trimmed = rawInput.trim()
@@ -114,10 +126,17 @@ export function parseTranscriptArgs(rawInput: string): TranscriptArgs | string {
       continue
     }
     if (token === '--out') {
-      const rest = trimmed.slice(trimmed.indexOf('--out') + '--out'.length).trim()
-      if (rest.length === 0) return `--out requires a path value.\n${USAGE}`
-      args.outPath = rest
-      break
+      if (args.outPath !== undefined) return `--out may be given only once.\n${USAGE}`
+      // Paths may contain spaces; take following tokens until the next flag so
+      // `/transcript --out out.md --html` writes out.md instead of treating
+      // "--html" as part of the path.
+      let end = i + 1
+      while (end < tokens.length && !(tokens[end] as string).startsWith('--')) end += 1
+      const value = tokens.slice(i + 1, end).join(' ')
+      if (value.length === 0) return `--out requires a path value.\n${USAGE}`
+      args.outPath = value
+      i = end
+      continue
     }
     if (token === '--json') {
       args.json = true
@@ -130,10 +149,11 @@ export function parseTranscriptArgs(rawInput: string): TranscriptArgs | string {
       continue
     }
     if (token === '--query') {
-      // The phrase takes the rest of the line (like --out), so multi-word
-      // queries work without a quoting layer; --query must therefore come
-      // after every other flag.
-      const rest = trimmed.slice(trimmed.indexOf('--query') + '--query'.length).trim()
+      // The phrase takes the rest of the line, so multi-word queries work
+      // without a quoting layer; --query must therefore come after every other
+      // flag. Locate the phrase from the token position: a path like
+      // `/tmp/--query-notes.md` earlier on the line must not shift the slice.
+      const rest = restAfterToken(trimmed, tokens, i)
       if (rest.length === 0) return `--query requires a search phrase.\n${USAGE}`
       args.query = rest
       break

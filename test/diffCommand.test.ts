@@ -35,6 +35,12 @@ describe('parseDiffArgs', () => {
     expect(r.outPath).toBe('/tmp/my diff.html')
   })
 
+  it('--out stops at the next flag and trailing flags still parse', () => {
+    const r = parseDiffArgs('a b --out /tmp/my diff.html --html') as { outPath: string; html: boolean }
+    expect(r.outPath).toBe('/tmp/my diff.html')
+    expect(r.html).toBe(true)
+  })
+
   it('errors on single id', () => { expect(typeof parseDiffArgs('abc')).toBe('string') })
   it('errors on zero ids', () => { expect(typeof parseDiffArgs('')).toBe('string') })
 })

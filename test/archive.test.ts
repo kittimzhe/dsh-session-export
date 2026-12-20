@@ -84,6 +84,15 @@ describe('parseArchiveArgs', () => {
     expect(result).toEqual({ all: true, outDir: '/tmp/my archives', noDescendants: false })
   })
 
+  it('--out stops at the next flag so trailing flags still parse', () => {
+    const result = parseArchiveArgs('--out /tmp/my archives --all --no-descendants')
+    expect(result).toEqual({ all: true, outDir: '/tmp/my archives', noDescendants: true })
+  })
+
+  it('--out may be given only once', () => {
+    expect(parseArchiveArgs('--out a --out b')).toBe(`--out may be given only once.\n${ARCHIVE_USAGE}`)
+  })
+
   it('--out requires a value', () => {
     expect(parseArchiveArgs('--out')).toBe(`--out requires a directory path.\n${ARCHIVE_USAGE}`)
   })

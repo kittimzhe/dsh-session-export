@@ -1,3 +1,12 @@
+## 1.12.3 — unreleased
+
+`--out` no longer swallows trailing flags.
+
+- **`--out <path>` stops at the next flag** in `/transcript`, `/archive`, `/diff`, and `/bundle`. `/transcript --out /tmp/notes.md --html` now writes `notes.md` as HTML instead of treating `--html` as part of the path; paths may still contain spaces (`--out /tmp/my transcripts/a.md` keeps working), and `--out` may be given only once.
+- **Token-based parsing also fixes substring lookups**: `--out`/`--query` are no longer located with `indexOf` on the raw line, so a path containing `--out` or `--query` text earlier on the line can no longer shift the slice; a `/transcript --out /tmp/--query-notes.md --query fix the bug` pair parses both values correctly.
+- README (en/zh) updated: `--out` takes spaced paths until the next `--flag`; `--query` remains the only flag that consumes the rest of the line.
+- 8 new parser tests (318 total).
+
 ## 1.12.2 — 2026-12-17
 
 DSH 0.3.0-rc compatibility, and slash-menu commands that wait for their arguments.

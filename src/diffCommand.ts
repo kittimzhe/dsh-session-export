@@ -99,10 +99,15 @@ export function parseDiffArgs(rest: string): DiffArgs | string {
       continue
     }
     if (token === '--out') {
-      const rest = tokens.slice(i + 1).join(' ')
-      if (rest.trim().length === 0) return `--out requires a path value.\n${DIFF_USAGE}`
-      result.outPath = rest.trim()
-      i = tokens.length
+      if (result.outPath !== undefined) return `--out may be given only once.\n${DIFF_USAGE}`
+      // Paths may contain spaces; stop at the next flag so trailing flags are
+      // parsed instead of being swallowed into the path.
+      let end = i + 1
+      while (end < tokens.length && !(tokens[end] as string).startsWith('--')) end += 1
+      const rest = tokens.slice(i + 1, end).join(' ')
+      if (rest.length === 0) return `--out requires a path value.\n${DIFF_USAGE}`
+      result.outPath = rest
+      i = end
       continue
     }
     if (token.startsWith('--')) return `Unknown option: ${token}\n${DIFF_USAGE}`

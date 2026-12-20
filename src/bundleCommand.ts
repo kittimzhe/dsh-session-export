@@ -121,10 +121,15 @@ export function parseBundleArgs(rest: string): BundleArgs | string {
     if (token === '--no-transcript') { args.noTranscript = true; i += 1; continue }
     if (token === '--no-archive') { args.noArchive = true; i += 1; continue }
     if (token === '--out') {
-      const restLine = tokens.slice(i + 1).join(' ')
-      if (restLine.trim().length === 0) return `--out requires a file path.\n${BUNDLE_USAGE}`
-      args.outPath = restLine.trim()
-      i = tokens.length
+      if (args.outPath !== undefined) return `--out may be given only once.\n${BUNDLE_USAGE}`
+      // Paths may contain spaces; stop at the next flag so trailing flags are
+      // parsed instead of being swallowed into the path.
+      let end = i + 1
+      while (end < tokens.length && !(tokens[end] as string).startsWith('--')) end += 1
+      const restLine = tokens.slice(i + 1, end).join(' ')
+      if (restLine.length === 0) return `--out requires a file path.\n${BUNDLE_USAGE}`
+      args.outPath = restLine
+      i = end
       continue
     }
     return `Unknown option: ${token}\n${BUNDLE_USAGE}`

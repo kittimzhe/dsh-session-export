@@ -60,6 +60,12 @@ describe('parseBundleArgs', () => {
     expect(typeof parseBundleArgs('--format xml')).toBe('string')
   })
   it('errors: unknown flag', () => { expect(typeof parseBundleArgs('--nope')).toBe('string') })
+  it('--out stops at the next flag so trailing flags still parse', () => {
+    const a = parseBundleArgs('--jsonl --out /tmp/my review today.zip --mask') as BundleArgs
+    expect(a.outPath).toBe('/tmp/my review today.zip')
+    expect(a.jsonl).toBe(true)
+    expect(a.mask).toBe(true)
+  })
   it('errors: bad duration', () => { expect(typeof parseBundleArgs('--last banana')).toBe('string') })
 })
 

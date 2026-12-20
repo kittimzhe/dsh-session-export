@@ -45,6 +45,25 @@ describe('parseTranscriptArgs', () => {
     expect(result).toEqual({ outPath: '/tmp/my transcripts/a.md', json: true, md: false, html: false, full: false, errorsOnly: false, mask: false, maskHash: false, manifest: false })
   })
 
+  it('--out stops at the next flag so trailing flags still parse', () => {
+    const result = parseTranscriptArgs('--out /tmp/my transcripts/a.md --html --mask')
+    expect(result).toMatchObject({ outPath: '/tmp/my transcripts/a.md', html: true, mask: true, md: false })
+  })
+
+  it('--out written before another flag does not swallow it', () => {
+    const result = parseTranscriptArgs('--out /tmp/a.md --html')
+    expect(result).toMatchObject({ outPath: '/tmp/a.md', html: true, md: false })
+  })
+
+  it('--out may be given only once', () => {
+    expect(parseTranscriptArgs('--out a.md --out b.md')).toBe(`--out may be given only once.\n${USAGE}`)
+  })
+
+  it('--query phrase starts at its own token, not a --query substring inside an earlier path', () => {
+    const result = parseTranscriptArgs('--out /tmp/--query-notes.md --query fix the bug')
+    expect(result).toMatchObject({ outPath: '/tmp/--query-notes.md', query: 'fix the bug' })
+  })
+
   it('--json alone selects json only', () => {
     expect(parseTranscriptArgs('--json')).toEqual({ json: true, md: false, html: false, full: false, errorsOnly: false, mask: false, maskHash: false, manifest: false })
   })
