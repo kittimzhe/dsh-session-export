@@ -75,7 +75,8 @@
     "watch": "tsdown --watch",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "doctor": "node scripts/doctor.mjs"
+    "doctor": "node scripts/doctor.mjs",
+    "release": "node scripts/release.mjs"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/dsh-tools": {
