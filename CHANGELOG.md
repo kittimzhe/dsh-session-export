@@ -1,4 +1,4 @@
-## 1.12.3 — unreleased
+## 1.12.3 — 2026-12-20
 
 `--out` no longer swallows trailing flags.
 
