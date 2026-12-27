@@ -1,3 +1,10 @@
+## 1.12.4 — 2026-12-27
+
+DSH 0.4.0-rc compatibility.
+
+- **Compatibility with the DSH 0.4.0-rc train.** Peer ranges for `@deepseek-ai/dsh-commands`, `@deepseek-ai/dsh-llm`, `@deepseek-ai/dsh-session`, `@deepseek-ai/dsh-session-query`, and `@deepseek-ai/dsh-tools` gain `>=0.4.0-rc.1` (the explicit prerelease bound; semver tuple rules ignore 0.4.x prereleases otherwise). `@deepseek-ai/cordis` `^4.0.2` already covers the 4.3.x runtime shipped with 0.4.0-rc.1.
+- Verified against 0.4.0-rc.1: `SessionId`, `dsh-commands` `CommandDefinition.input`, `dsh-tools` `defineTool`, and the `sessionQuery` `searchSessions`/`searchEvents` methods remain; `dsh-session-query-sqlite` still implements those FTS methods and dsh-base still mounts the `session-query-sqlite` row, so `/transcript --query` is unaffected. No code changes: the rc train keeps `SESSION_FORMAT_VERSION` 4 and the persisted `session.v4.jsonl(.zstd)` naming.
+
 ## 1.12.3 — 2026-12-20
 
 `--out` no longer swallows trailing flags.
